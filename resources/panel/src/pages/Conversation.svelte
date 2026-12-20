@@ -12,7 +12,7 @@
   let error = "";
   let saveError = "";
   let sendError = "";
-  let draft = "";
+  export let draft = "";
   let sending = false;
   let status = { state: "idle", message: "", replying: false, shortcut: "Option" };
   let dismissedError = "";
@@ -141,6 +141,7 @@
   }
 
   onMount(() => {
+    if (draft) resize();
     refresh();
     viewport()?.addEventListener("scroll", onScroll, { passive: true });
   });
@@ -253,7 +254,8 @@
   .summary-copy h2 { font-size: 15px; font-weight: 800; }
   .summary-copy p { margin-top: 4px; font-size: 11px; color: var(--muted); line-height: 1.7; }
   .history-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 12px; border: 1px solid #efc7d1; border-radius: 10px; background: #fff3f5; color: #be5573; font-size: 12px; }
-  .history-error button { text-decoration: underline; font-weight: 700; }
+  .history-error { overflow-wrap: anywhere; }
+  .history-error button { flex-shrink: 0; text-decoration: underline; font-weight: 700; }
   button:disabled { opacity: .55; cursor: default; }
 
   .chat-thread { flex: 1; display: flex; flex-direction: column; gap: 14px; min-height: 280px; padding: 20px 18px; border: 1px solid #e7ecde; border-radius: 14px; background: #fff; }
@@ -261,7 +263,7 @@
   .history-empty h2 { font-size: 16px; color: var(--ink); font-weight: 800; }
   .history-empty p { max-width: 400px; font-size: 12px; line-height: 1.9; color: var(--muted); }
   .empty-avatar { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 18px; color: var(--green-ink); background: #ecf6dd; }
-  .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; max-width: 460px; }
+  .suggestions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 6px; }
   .suggestions button { padding: 8px 12px; border: 1px solid #dce6cf; border-radius: 18px; background: #f8fbf2; color: var(--green-ink); font-size: 12px; font-weight: 700; }
   .suggestions button:hover { background: #ecf6dd; }
 
@@ -273,15 +275,15 @@
   .message-content { min-width: 0; display: flex; flex-direction: column; }
   .user-row .message-content { align-items: flex-end; }
   .message-bubble { padding: 10px 14px; border: 1px solid #e8eddc; border-radius: 4px 14px 14px; background: #f8fbf2; }
-  .user-row .message-bubble { color: #fff; border-color: #6db51f; border-radius: 14px 4px 14px 14px; background: var(--green-gradient); text-shadow: 0 1px 0 #5c9a2433; }
+  .user-row .message-bubble { color: var(--on-green); border-color: #6db51f; border-radius: 14px 4px 14px 14px; background: var(--green-gradient); }
   .message-bubble p { font-size: 13px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   .message-bubble p.placeholder { color: var(--muted); font-size: 12px; }
-  .user-row .message-bubble p.placeholder { color: #f2fbe6; }
+  .user-row .message-bubble p.placeholder { color: var(--on-green); }
   .message-bubble.streaming p::after { content: ""; display: inline-block; width: 6px; height: 14px; margin-left: 2px; vertical-align: -2px; border-radius: 2px; background: #9bcf5c; animation: blink 1s steps(2) infinite; }
   .message-meta { display: flex; gap: 6px; margin-top: 4px; }
   .meta-tag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 6px; background: #f2f4ec; color: var(--muted); font-size: 10px; }
   .meta-tag.failed { background: #fff0f4; color: #be5573; }
-  .typing { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .typing { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .dots { display: inline-flex; gap: 4px; }
   .dots i { width: 6px; height: 6px; border-radius: 50%; background: #9bcf5c; animation: bounce 1.2s infinite ease-in-out; }
   .dots i:nth-child(2) { animation-delay: .15s; }
@@ -308,7 +310,7 @@
   textarea { flex: 1; min-width: 0; max-height: 160px; padding: 7px 0; border: 0; resize: none; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.7; outline: none; box-shadow: none; }
   textarea:focus { box-shadow: none; }
   textarea::placeholder { color: #b6aaa0; }
-  .send-button { display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 11px; color: #fff; border: 1px solid #67b320; background: var(--green-gradient); box-shadow: inset 0 1px 0 #ffffff66, 0 2px 0 #579e22; }
+  .send-button { display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 11px; color: var(--on-green); border: 1px solid #67b320; background: var(--green-gradient); box-shadow: inset 0 1px 0 #ffffff66, 0 2px 0 #579e22; }
   .send-button:disabled { opacity: .45; }
   .send-button.stop { border-color: #dcc9bd; background: #fff; box-shadow: 0 2px 0 #e3dbd3; }
   .settings-button { display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 11px; color: var(--green-ink); border: 1px solid #dce3d1; background: var(--green-soft); }
@@ -321,7 +323,7 @@
   .stop-square { width: 12px; height: 12px; border-radius: 3px; background: var(--ink); }
   .composer-hint { margin-top: 6px; padding-left: 4px; font-size: 10px; color: var(--muted); }
   .composer-error { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 12px; border: 1px solid #efc7d1; border-radius: 10px; background: #fff3f5; color: #be5573; font-size: 12px; }
-  .composer-error span { flex: 1; min-width: 0; }
+  .composer-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 20vh; overflow-y: auto; user-select: text; }
   .composer-error button { font-weight: 700; text-decoration: underline; }
   .composer-error button:last-child { text-decoration: none; font-size: 16px; line-height: 1; padding: 0 2px; }
 
@@ -334,5 +336,10 @@
     .chat-thread { padding: 14px 10px; }
     .message-row { max-width: 94%; gap: 8px; }
     .tool-row { margin-left: 38px; max-width: calc(94% - 38px); }
+  }
+  @media (max-width: 380px) {
+    .suggestions { grid-template-columns: 1fr; }
+    .composer-box { gap: 5px; padding: 6px; }
+    .composer-box button { width: 32px; }
   }
 </style>

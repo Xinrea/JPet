@@ -42,7 +42,7 @@
   width="24"
   height="32"
   src={nameToIcon[type].icon}
-  alt=""
+  alt={nameToIcon[type].desc}
 />
 <Tooltip reference="#buff-ref" placement="bottom" arrow={false}>{nameToIcon[type].desc}</Tooltip>
 

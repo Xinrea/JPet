@@ -25,10 +25,17 @@
   // display
   let _green = false;
   let _limit = false;
-  let _scale = "1.0";
+  let _scale = 1;
+  let lastScale = 1;
+  let scaleError = "";
   // notify
   let _uid = "";
   let _watch_list = [];
+  let watchBusy = false;
+  let watchError = "";
+  $: uid = _uid.trim();
+  $: uidError = !uid ? "" : !/^[1-9]\d{0,19}$/.test(uid) ? "请输入有效的 B 站 UID（最多 20 位正整数）。"
+    : _watch_list.some(item => String(item.uid) === uid) ? "该用户已在关注列表中。" : "";
   let _dynamic = true;
   let _live = true;
   let _update = true;
@@ -46,45 +53,51 @@
     { value: 2, name: "网站" },
     { value: 3, name: "设置面板" },
   ];
+  let configErrors = {};
+  const settings = {
+    audio(data) {
+      _volume = data.volume;
+      _mute = data.mute;
+      _touch_volume = data.touch_volume;
+      _touch_mute = !data.touch_audio;
+      _idle_volume = data.idle_volume;
+      _idle_mute = !data.idle_audio;
+    },
+    display(data) {
+      _green = data.green;
+      _limit = data.limit;
+      lastScale = _scale = data.scale;
+      scaleError = "";
+    },
+    notify(data) {
+      _watch_list = data.watch_list ?? [];
+      _dynamic = data.dynamic;
+      _live = data.live;
+      _update = data.update;
+    },
+    shortcut(data) { _shortcuts = data; },
+    other(data) {
+      _track = data.track;
+      _dropfile = data.dropfile;
+    },
+  };
+  async function loadSettings(section, watchOnly = false) {
+    try {
+      const response = await fetch(`/api/config/${section}`);
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (watchOnly) {
+        _watch_list = data.watch_list ?? [];
+        return;
+      }
+      settings[section](data);
+      configErrors[section] = "";
+    } catch {
+      configErrors[section] = "设置读取失败，当前显示的值可能不准确。";
+    }
+  }
   function loadLocalSettings() {
-    // get from server
-    fetch("/api/config/audio")
-      .then((res) => res.json())
-      .then((data) => {
-        _volume = data.volume;
-        _mute = data.mute;
-        _touch_volume = data.touch_volume;
-        _touch_mute = !data.touch_audio;
-        _idle_volume = data.idle_volume;
-        _idle_mute = !data.idle_audio;
-      });
-    fetch("/api/config/display")
-      .then((res) => res.json())
-      .then((data) => {
-        _green = data.green;
-        _limit = data.limit;
-        _scale = data.scale;
-      });
-    fetch("/api/config/notify")
-      .then((res) => res.json())
-      .then((data) => {
-        console.log(data);
-        _watch_list = data.watch_list ? data.watch_list : [];
-        _dynamic = data.dynamic;
-        _live = data.live;
-        _update = data.update;
-      });
-    fetch("/api/config/shortcut")
-      .then((res) => res.json())
-      .then((data) => {
-        _shortcuts = data;
-      });
-    fetch("/api/config/other")
-      .then((res) => res.json())
-      .then((data) => {
-        _track = data.track;
-        _dropfile = data.dropfile;
-      });
+    Object.keys(settings).forEach(section => loadSettings(section));
   }
   let settingsUnsubscribe;
   function init() {
@@ -95,116 +108,75 @@
       if (!e) {
         return;
       }
-      console.log("SSE:", e);
       if (e.data === "SETTINGS_UPDATE") loadLocalSettings();
-      if (e.data == "NOTIFY_UPDATE") {
-        fetch("/api/config/notify")
-          .then((res) => res.json())
-          .then((data) => {
-            console.log(data);
-            _watch_list = data.watch_list ? data.watch_list : [];
-          });
-      }
+      if (e.data === "NOTIFY_UPDATE") loadSettings("notify", true);
     });
+  }
+  async function saveSettings(section, data, path = section) {
+    try {
+      const response = await fetch(`/api/config/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (!response.ok) throw new Error();
+      configErrors[section] = "";
+    } catch {
+      configErrors[section] = "设置保存失败，请重新读取后再试。";
+    }
   }
   function updateAudio() {
-    // post to server
-    fetch("/api/config/audio", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        volume: _volume,
-        mute: _mute,
-        touch_volume: _touch_volume,
-        touch_audio: !_touch_mute,
-        idle_volume: _idle_volume,
-        idle_audio: !_idle_mute,
-      }),
+    saveSettings("audio", {
+      volume: _volume,
+      mute: _mute,
+      touch_volume: _touch_volume,
+      touch_audio: !_touch_mute,
+      idle_volume: _idle_volume,
+      idle_audio: !_idle_mute,
     });
+  }
+  function changeScale() {
+    const scale = parseFloat(String(_scale));
+    if (!Number.isFinite(scale) || scale < 0 || scale > 3) {
+      _scale = lastScale;
+      scaleError = "缩放需在 0 到 3 倍之间，已恢复原值。";
+      return;
+    }
+    scaleError = "";
+    lastScale = scale;
+    updateDisplay();
   }
   function updateDisplay() {
-    // post to server
-    fetch("/api/config/display", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        green: _green,
-        limit: _limit,
-        scale: parseFloat(_scale),
-      }),
-    });
+    saveSettings("display", { green: _green, limit: _limit, scale: lastScale });
   }
   function updateNotify() {
-    // post to server
-    fetch("/api/config/notify", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        dynamic: _dynamic,
-        live: _live,
-        update: _update,
-      }),
-    });
+    saveSettings("notify", { dynamic: _dynamic, live: _live, update: _update });
   }
   function updateShortcut(index, item) {
-    fetch(`/api/config/shortcut/${index}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(item),
-    });
+    saveSettings("shortcut", item, `shortcut/${index}`);
   }
   function updateOther() {
-    // post to server
-    fetch("/api/config/other", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        track: _track,
-        dropfile: _dropfile,
-      }),
-    });
+    saveSettings("other", { track: _track, dropfile: _dropfile });
   }
-  function removeWatch(id) {
-    fetch("/api/config/notify", {
-      method: "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ uid: id }),
-    })
-      .then((res) => {
-        console.log(res);
-        return res.json();
-      })
-      .then((data) => {
-        _watch_list = Array.isArray(data.watch_list) ? data.watch_list : [];
+  async function changeWatch(method, id) {
+    if (watchBusy || (method === "PUT" && (!id || uidError))) return;
+    watchBusy = true;
+    watchError = "";
+    try {
+      const res = await fetch("/api/config/notify", {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: id }),
       });
-  }
-  function addWatch() {
-    let body = JSON.stringify({ uid: _uid });
-    fetch("/api/config/notify", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: body,
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        _watch_list = Array.isArray(data.watch_list) ? data.watch_list : [];
-        _uid = "";
-        console.log(_watch_list);
-      });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      _watch_list = data.watch_list ?? [];
+      if (method === "PUT") _uid = "";
+    } catch {
+      watchError = "关注列表更新失败，请重试。";
+    } finally {
+      watchBusy = false;
+    }
   }
   // acount
   export let account_info = null;
@@ -355,6 +327,12 @@
   $: if (!account_modal) stopQrPolling();
 </script>
 
+{#snippet configFeedback(section)}
+  {#if configErrors[section]}
+    <p class="feedback error" role="alert">{configErrors[section]}<button class="underline" on:click={() => loadSettings(section)}>重新读取</button></p>
+  {/if}
+{/snippet}
+
 <div class="settings-page">
   <div class="settings-categories" aria-label="设置分类">
     {#each categories as item}
@@ -383,12 +361,15 @@
     </SettingCard>
 
     <SettingCard title="显示设置" description="调整适合你的桌面效果" icon="display">
+      {@render configFeedback("display")}
       <SettingToggle label="绿幕" description="便于直播或录制时抠像" bind:checked={_green} on:change={updateDisplay} />
       <SettingToggle label="限制帧率" description="减少渲染时的资源占用" bind:checked={_limit} on:change={updateDisplay} />
-      <div class="setting-field"><label for="scale">角色缩放<span>0 – 3 倍</span></label><Input id="scale" type="number" min={0} max={3} step={0.1} bind:value={_scale} on:change={updateDisplay} /></div>
+      <div class="setting-field"><label for="scale">角色缩放<span>0 – 3 倍</span></label><Input id="scale" type="number" min={0} max={3} step={0.1} bind:value={_scale} on:change={changeScale} /></div>
+      {#if scaleError}<p class="feedback error" role="alert">{scaleError}</p>{/if}
     </SettingCard>
 
     <SettingCard title="桌面互动" description="让轴伊的陪伴更合心意" icon="cursor">
+      {@render configFeedback("other")}
       <SettingToggle label="鼠标追踪" description="角色视线跟随鼠标移动" bind:checked={_track} on:change={updateOther} />
       <SettingToggle label="文件回收站" description="将文件拖给角色，移入回收站" bind:checked={_dropfile} on:change={updateOther} />
       <div class="setting-tip"><UiIcon name="spark" size={17} /><p>角色上的轮盘菜单，可以快速打开常用程序与网页。</p></div>
@@ -397,20 +378,30 @@
 
   <div class="settings-grid" class:section-hidden={category !== "sound"}>
     <SettingCard title="角色音频" description="熟悉的声音，随时陪在身边" icon="sound">
+      {@render configFeedback("audio")}
       <SettingVolume label="总音量" description="角色语音和对话回复的整体音量" bind:volume={_volume} bind:muted={_mute} on:change={updateAudio} />
       <SettingVolume label="互动语音" description="触摸角色时播放的语音" bind:volume={_touch_volume} bind:muted={_touch_mute} silenced={_mute} on:change={updateAudio} />
       <SettingVolume label="闲置语音" description="闲置时偶尔播放的角色语音" bind:volume={_idle_volume} bind:muted={_idle_mute} silenced={_mute} on:change={updateAudio} />
     </SettingCard>
-
-
   </div>
 
   <div class="settings-grid" class:section-hidden={category !== "notify"}>
     <SettingCard title="关注列表" description="不错过关注用户的新消息" icon="user">
-      <div class="watch-list">{#each _watch_list as item}<span class="watch-chip">{item.uname || item.uid}<button aria-label={`移除关注 ${item.uname || item.uid}`} on:click={() => removeWatch(item.uid)}>×</button></span>{:else}<p class="setting-help">还没有关注用户，添加一个 UID 开始接收提醒。</p>{/each}</div>
-      <form class="watch-add" on:submit|preventDefault={addWatch}><Input aria-label="用户 UID" placeholder="输入 B 站用户 UID" bind:value={_uid} /><Button type="submit" size="sm" disabled={!_uid.trim()}>添加</Button></form>
+      <div class="watch-list">
+        {#each _watch_list as item}
+          <span class="watch-chip">{item.uname || item.uid}<button aria-label={`移除关注 ${item.uname || item.uid}`} disabled={watchBusy} on:click={() => changeWatch("DELETE", item.uid)}>×</button></span>
+        {:else}
+          <p class="setting-help">还没有关注用户，添加一个 UID 开始接收提醒。</p>
+        {/each}
+      </div>
+      <form class="watch-add" on:submit|preventDefault={() => changeWatch("PUT", uid)}>
+        <Input aria-label="用户 UID" inputmode="numeric" placeholder="输入 B 站用户 UID" bind:value={_uid} disabled={watchBusy} />
+        <Button type="submit" size="sm" disabled={watchBusy || !uid || !!uidError}>添加</Button>
+      </form>
+      {#if uidError || watchError}<p class="feedback error" role="alert">{uidError || watchError}</p>{/if}
     </SettingCard>
     <SettingCard title="通知偏好" description="选择你想收到的提醒" icon="bell">
+      {@render configFeedback("notify")}
       <SettingToggle label="动态提醒" description="关注用户发布新动态时通知" bind:checked={_dynamic} on:change={updateNotify} />
       <SettingToggle label="直播提醒" description="关注用户开播时通知" bind:checked={_live} on:change={updateNotify} />
       <SettingToggle label="软件更新提醒" description="发现 JPet 新版本时通知" bind:checked={_update} on:change={updateNotify} />
@@ -420,6 +411,7 @@
 
   <div class:section-hidden={category !== "shortcut"}>
     <SettingCard title="轮盘菜单" description="四个方向，直达你的常用入口" icon="wheel">
+      {@render configFeedback("shortcut")}
       <p class="setting-help">为每个方向选择一种操作。程序和文件夹可通过右侧按钮选择，网站可直接填写地址。</p>
       {#each _shortcuts as item, i}
         <div class="shortcut-row"><span class="shortcut-direction">{["↑", "→", "↓", "←"][i]}<small>{["上", "右", "下", "左"][i]}</small></span>
