@@ -436,7 +436,7 @@
 </div>
 
 <Modal title="Bilibili 扫码登录" bind:open={account_modal} on:open={doLogin} size="sm">
-  <div class="qr-login"><p>使用哔哩哔哩手机客户端扫描二维码</p><div class="qr-frame"><canvas id="qrcode" /></div>
+  <div class="qr-login"><p>使用哔哩哔哩手机客户端扫描二维码</p><div class="qr-frame"><canvas id="qrcode"></canvas></div>
     {#if qr_status}<p role="status">{qr_status}</p>{/if}
     {#if qr_error}<p class="feedback error" role="alert">{qr_error}</p><Button on:click={doLogin}>重试</Button>{:else if qr_status === "二维码已过期，请点击重试"}<Button on:click={doLogin}>重新生成二维码</Button>{/if}
   </div>
