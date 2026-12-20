@@ -147,15 +147,6 @@ bool LAppDelegate::Initialize() {
   _mHeight = mode->height;
   _mWidth = mode->width;
 
-  // 获取当前路径，发送通知时图片地址需要为绝对路径
-#ifdef _WIN32
-  wchar_t curPath[256];
-  GetModuleFileName(GetModuleHandle(NULL), static_cast<LPWSTR>(curPath),
-                    sizeof(curPath));
-  _exePath = std::wstring(curPath);
-  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Get Execute Path");
-#endif
-
   // Windowの生成_
   // 使用GLFW_DECORATED实现边框，会导致1703版本及以前，整个窗口鼠标穿透
   glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);

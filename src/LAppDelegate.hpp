@@ -229,7 +229,6 @@ class LAppDelegate {
   bool _isShowing = true;
   bool _isLive;
   int _mWidth, _mHeight;
-  std::wstring _exePath;
   std::vector<std::string> _followlist;
   AudioManager *_au;
   UserStateManager *_us;

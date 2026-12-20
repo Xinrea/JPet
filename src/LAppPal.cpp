@@ -10,6 +10,7 @@
 
 #include <GLFW/glfw3.h>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 
@@ -240,7 +241,7 @@ bool LAppPal::BrowseFile(wstring &path) {
   ofn.hwndOwner = NULL;
   ofn.lpstrFile = szFile;
   ofn.lpstrFile[0] = '\0';
-  ofn.nMaxFile = sizeof(szFile);
+  ofn.nMaxFile = static_cast<DWORD>(std::size(szFile));
   ofn.lpstrFilter = L"可执行文件\0*.exe\0";
   ofn.nFilterIndex = 1;
   ofn.lpstrFileTitle = NULL;
