@@ -349,7 +349,8 @@ void PanelServer::doServe() {
       VoiceChat::GetInstance()->ConfigurationChanged();
       if (!DataManager::GetInstance()->Save()) {
         res.status = 500;
-        res.set_content(R"({"error":"设置已应用，但无法保存到磁盘，重启后可能丢失。"})", "application/json");
+        res.set_content(nlohmann::json{{"error", "设置已应用，但无法保存到磁盘，重启后可能丢失。"},
+                                       {"applied", VoiceSettingsWithDevices()}}.dump(), "application/json");
         return;
       }
       res.set_content(VoiceSettingsWithDevices().dump(), "application/json");

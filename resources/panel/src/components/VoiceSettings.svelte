@@ -74,14 +74,12 @@
   async function saveAudioSettings() {
     audioSaving = true; audioError = "";
     try {
-      const response = await fetch("/api/config/voice", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input_mode: voiceInputMode, shortcut: voiceShortcut, input_device: inputDevice, output_device: outputDevice }),
+      const settings = await postSettings({
+        input_mode: voiceInputMode, shortcut: voiceShortcut, input_device: inputDevice, output_device: outputDevice,
       });
-      const settings = await response.json();
-      if (!response.ok) throw new Error(settings.error || "保存失败");
       if (voiceDisposed) return;
       applyAudioSettings(settings);
+      audioError = settings.error || "";
       await refreshVoiceStatus();
     } catch (error) {
       if (voiceDisposed) return;
@@ -237,6 +235,9 @@
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const settings = await response.json();
+    // A disk error does not undo live settings. Use the server's normalized
+    // values as the baseline for the next edit while displaying the warning.
+    if (settings.applied) return { ...settings.applied, error: settings.error };
     if (!response.ok) throw new Error(settings.error || "保存设置失败");
     return settings;
   }
@@ -258,7 +259,8 @@
       const typedKey = !!payload.chat_api_key;
       applyChatSettings(settings);
       chatApiKey = "";
-      chatMessage = clearKey ? `${providerName} 的 API Key 已移除` : "大模型设置已保存";
+      if (settings.error) chatError = settings.error;
+      else chatMessage = clearKey ? `${providerName} 的 API Key 已移除` : "大模型设置已保存";
       if (clearKey) chatModels = [];
       else if (typedKey && !chatModels.length) loadModels();
       await refreshVoiceStatus();

@@ -88,6 +88,9 @@ def main(gui=False, app=APP):
                     os.chmod(profile, 0o500)
                     code, result = request(port, "/api/config/voice", {"input_mode": "toggle"})
                     assert code == 500 and result["error"]
+                    assert result["applied"]["input_mode"] == "toggle"
+                    assert request(port, "/api/config/voice")[1]["input_mode"] == "toggle"
+                    assert "chat_api_key" not in result["applied"]
                     assert config_path.read_bytes() == previous
                 finally:
                     os.chmod(profile, 0o700)
