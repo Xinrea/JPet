@@ -79,7 +79,28 @@ def main(gui=False, app=APP):
             assert not {"provider", "model", "voice", "engine", "cascade", "stt", "tts_model", "tts_voice"} & config.keys()
             assert "catalog" not in config and "has_chat_api_key" not in config
             # Mode can be saved before credentials are configured.
-            assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
+            # A save must replace the file, never truncate the last good copy.
+            config_path = Path(profile, "jpet.toml")
+            previous = config_path.read_bytes()
+            with config_path.open("rb") as old:
+                assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
+                assert old.read() == previous
+            assert config_path.read_bytes() != previous
+            # The file is writable but creating a replacement is not. Report
+            # the failed save without damaging the last successful one.
+            if os.geteuid() != 0:
+                previous = config_path.read_bytes()
+                try:
+                    os.chmod(profile, 0o500)
+                    code, result = request(port, "/api/config/voice", {"input_mode": "toggle"})
+                    assert code == 500 and result["error"]
+                    assert result["applied"]["input_mode"] == "toggle"
+                    assert request(port, "/api/config/voice")[1]["input_mode"] == "toggle"
+                    assert "chat_api_key" not in result["applied"]
+                    assert config_path.read_bytes() == previous
+                finally:
+                    os.chmod(profile, 0o700)
+                assert request(port, "/api/config/voice", {"input_mode": "hold"})[0] == 200
             for invalid_mode in ["", "invalid", None, 123, False]:
                 assert request(port, "/api/config/voice", {"input_mode": invalid_mode})[0] == 400
             assert request(port, "/api/config/voice")[1]["input_mode"] == "hold"

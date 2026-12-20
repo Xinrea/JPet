@@ -134,7 +134,7 @@ class LAppDelegate {
 
   void SetLimit(bool limit);
 
-  void SaveSettings();
+  bool SaveSettings();
 
   void ShowPanel();
 

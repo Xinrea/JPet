@@ -40,7 +40,7 @@ class DataManager {
   nlohmann::json LoadVoiceHistory();
   void SaveVoiceHistory(const nlohmann::json& history);
   // Applies the optional fields of a settings payload, including write-only
-  // API keys, after validating all of them.
+  // API keys, after validating all of them. Call Save to persist the TOML.
   bool UpdateVoiceSettings(const nlohmann::json& payload, std::string& error);
 
   void GetDisplay(float* scale, bool* green, bool* rateLimit);
@@ -76,7 +76,8 @@ class DataManager {
   // Serializes settings reads and writes shared with the voice tools.
   std::recursive_mutex& GameMutex() { return gameMutex; }
 
-  void Save();
+  // On failure the previous file is intact and the live settings can be retried.
+  bool Save();
 
   static DataManager* GetInstance();
 };

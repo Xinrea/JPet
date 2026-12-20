@@ -545,7 +545,7 @@ void LAppDelegate::Run() {
   LAppDelegate::ReleaseInstance();
 }
 
-void LAppDelegate::SaveSettings() {
+bool LAppDelegate::SaveSettings() {
   // update window pos
   int x, y;
   glfwGetWindowPos(_window, &x, &y);
@@ -561,8 +561,7 @@ void LAppDelegate::SaveSettings() {
   // update notify settings
   dataManager->UpdateNotify(DynamicNotify, LiveNotify, UpdateNotify);
 
-  dataManager->Save();
-  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Setting Saved");
+  return dataManager->Save();
 }
 
 LAppDelegate::LAppDelegate()
