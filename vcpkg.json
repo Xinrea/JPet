@@ -3,15 +3,47 @@
   "dependencies": [
     "glew",
     "openssl",
-    "wintoast",
+    {
+      "name": "wintoast",
+      "platform": "windows"
+    },
     "cpp-httplib",
     "stb",
     "tomlplusplus",
-    "webview2",
+    {
+      "name": "webview2",
+      "platform": "windows"
+    },
+    {
+      "name": "rocksdb",
+      "platform": "osx"
+    },
     "nlohmann-json",
     "cpr",
     "cryptopp",
     "croncpp",
-    "neargye-semver"
+    "neargye-semver",
+    "webrtc-audio-processing",
+    {
+      "name": "sherpa-onnx-bin",
+      "platform": "(windows & x64) | (osx & arm64)"
+    },
+    {
+      "name": "qwentts",
+      "features": [
+        {
+          "name": "vulkan",
+          "platform": "windows"
+        }
+      ],
+      "platform": "(windows & x64) | (osx & arm64)"
+    }
+  ],
+  "overrides": [
+    {
+      "name": "abseil",
+      "version": "20250127.1",
+      "port-version": 4
+    }
   ]
 }
