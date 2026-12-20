@@ -16,13 +16,50 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/LAppTextureManager.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/LAppView.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/LAppView.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/AudioManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/AudioManager.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/AudioSettings.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceChat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceChat.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceCommon.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceCommon.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceCascade.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceCascade.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceLlm.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceLlm.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceText.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceText.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceTurn.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceTurn.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceOnnx.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceOnnx.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSpeech.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSpeech.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSynthesis.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSynthesis.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceModels.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceModels.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceHistory.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceTools.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceTools.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceToolArgs.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceBilibili.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceBilibili.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebSearch.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebSearch.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebFetch.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebFetch.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDeepSeekWeb.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDeepSeekWeb.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSettingsQueue.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceToolsRuntime.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceToolsNetwork.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceToolsNetwork.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDesktop.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoicePlatform.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceEventQueue.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/WinToastEventHandler.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/WinToastEventHandler.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateWatcher.h
@@ -31,15 +68,22 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/PartStateManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/PartStateManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/resource.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/JPet.rc
   ${CMAKE_CURRENT_SOURCE_DIR}/PanelServer.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/AccountAvatarCache.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/PanelServer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/UpdateManager.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/UpdateManager.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/UpdateRelease.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/BilibiliDynamic.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DataManager.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DataManager.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameRules.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameRules.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameManager.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameManager.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/Achievements.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/GamePanel.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/GamePanel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/CookieWindow.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/CookieWindow.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/Wbi.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/GameData.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/GameData.cpp
@@ -54,3 +98,12 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/MenuSprite.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MenuSprite.hpp
 )
+
+if(APPLE)
+  target_sources(${APP_NAME} PRIVATE
+    mainMac.mm PlatformMac.mm MacDesktop.mm MacWebViews.mm AudioManagerMac.mm VoicePlatformMac.mm VoiceDesktopMac.mm)
+else()
+  target_sources(${APP_NAME} PRIVATE
+    main.cpp PlatformWin.cpp AudioManager.cpp WinToastEventHandler.cpp
+    GamePanel.cpp CookieWindow.cpp JPet.rc VoicePlatformWin.cpp VoiceEcho.cpp VoiceEcho.hpp VoiceDesktopWin.cpp)
+endif()

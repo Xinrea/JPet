@@ -7,14 +7,21 @@
  */
 
 #include "LAppLive2DManager.hpp"
+#include "VoiceChat.hpp"
 
+#ifdef __APPLE__
+#include <OpenGL/gl.h>
+#else
 #include <GL/glew.h>
+#endif
 #include <GLFW/glfw3.h>
 
 #include <Rendering/CubismRenderer.hpp>
 #include <string>
+#include <memory>
 
 #include "AudioManager.hpp"
+#include "GameManager.hpp"
 #include "LAppDefine.hpp"
 #include "LAppDelegate.hpp"
 #include "LAppModel.hpp"
@@ -58,7 +65,12 @@ void LAppLive2DManager::ReleaseInstance() {
 
 LAppLive2DManager::LAppLive2DManager()
     : _viewMatrix(NULL), _sceneIndex(0), _isNew(true), _mouthCount(0) {
-  InitScene();
+  try {
+    InitScene();
+  } catch (...) {
+    ReleaseAllModel();
+    throw;
+  }
 }
 
 LAppLive2DManager::~LAppLive2DManager() { ReleaseAllModel(); }
@@ -126,9 +138,15 @@ void LAppLive2DManager::OnTap(csmFloat32 x, csmFloat32 y) {
       LAppDelegate::GetInstance()->ShowPanel();
       return;
     }
-    // no need to check other hitareas
-    if (!DataManager::GetInstance()->GetConfig<bool>("audio", "touch_audio",
-                                                    true)) {
+    // Count actual body hits independently of sound settings and random audio.
+    if (_models[i]->HitTest(HitAreaHead, x, y) ||
+        _models[i]->HitTest(HitAreaEarL, x, y) || _models[i]->HitTest(HitAreaEarR, x, y) ||
+        _models[i]->HitTest(HitAreaArmsL, x, y) || _models[i]->HitTest(HitAreaArmsR, x, y) ||
+        _models[i]->HitTest(HitAreaLegs, x, y) || _models[i]->HitTest(HitAreaTail, x, y)) {
+      GameManager::GetInstance()->Touch();
+    }
+    // no need to check other hitareas; AudioManager skips muted touch voices
+    if (VoiceChat::GetInstance()->IsBusy()) {
       return;
     }
     // only 5% chance to trigger special audio
@@ -139,31 +157,31 @@ void LAppLive2DManager::OnTap(csmFloat32 x, csmFloat32 y) {
     if (_models[i]->HitTest(HitAreaHead, x, y)) {
       LAppPal::PrintLog(LogLevel::Debug, "[Live2DManager]Hit area: [%s]",
                         HitAreaHead);
-      au->Play3dSound(L"resources/audios/t_head.mp3");
+      au->Play3dSound(AudioType::CLICK, L"resources/audios/t_head.mp3");
       return;
     }
     if (_models[i]->HitTest(HitAreaEarL, x, y) || _models[i]->HitTest(HitAreaEarR, x, y)) {
       LAppPal::PrintLog(LogLevel::Debug, "[Live2DManager]Hit area: [%s]",
                         HitAreaEarL);
-      au->Play3dSound(L"resources/audios/t_ears.mp3");
+      au->Play3dSound(AudioType::CLICK, L"resources/audios/t_ears.mp3");
       return;
     }
     if (_models[i]->HitTest(HitAreaArmsL, x, y) || _models[i]->HitTest(HitAreaArmsR, x, y)) {
       LAppPal::PrintLog(LogLevel::Debug, "[Live2DManager]Hit area: [%s]",
                         HitAreaArmsL);
-      au->Play3dSound(L"resources/audios/t_arms.mp3");
+      au->Play3dSound(AudioType::CLICK, L"resources/audios/t_arms.mp3");
       return;
     }
     if (_models[i]->HitTest(HitAreaLegs, x, y)) {
       LAppPal::PrintLog(LogLevel::Debug, "[Live2DManager]Hit area: [%s]",
                         HitAreaLegs);
-      au->Play3dSound(L"resources/audios/t_legs.mp3");
+      au->Play3dSound(AudioType::CLICK, L"resources/audios/t_legs.mp3");
       return;
     }
     if (_models[i]->HitTest(HitAreaTail, x, y)) {
       LAppPal::PrintLog(LogLevel::Debug, "[Live2DManager]Hit area: [%s]",
                         HitAreaTail);
-      au->Play3dSound(L"resources/audios/t_tail.mp3");
+      au->Play3dSound(AudioType::CLICK, L"resources/audios/t_tail.mp3");
       return;
     }
   }
@@ -198,12 +216,14 @@ void LAppLive2DManager::InitScene() {
   // ModelDir[]に保持したディレクトリ名から
   // model3.jsonのパスを決定する.
   // ディレクトリ名とmodel3.jsonの名前を一致させておくこと.
-  std::string modelPath = std::string(ResourcesPath) + "/joi/";
-  std::string modelJsonName = "zmcw.model3.json";
+  std::string modelPath = std::string(ResourcesPath) + "joi/";
+  std::string modelJsonName = "ZMCW.model3.json";
 
   ReleaseAllModel();
-  _models.PushBack(new LAppModel());
-  _models[0]->LoadAssets(modelPath.c_str(), modelJsonName.c_str());
+  auto model = std::make_unique<LAppModel>();
+  model->LoadAssets(modelPath.c_str(), modelJsonName.c_str());
+  _models.PushBack(model.get());
+  model.release();
 
   /*
    * モデル半透明表示を行うサンプルを提示する。
@@ -226,9 +246,11 @@ void LAppLive2DManager::InitScene() {
 
 #if defined(USE_RENDER_TARGET) || defined(USE_MODEL_RENDER_TARGET)
     // モデル個別にαを付けるサンプルとして、もう1体モデルを作成し、少し位置をずらす
-    _models.PushBack(new LAppModel());
-    _models[1]->LoadAssets(modelPath.c_str(), modelJsonName.c_str());
-    _models[1]->GetModelMatrix()->TranslateX(0.2f);
+    auto secondModel = std::make_unique<LAppModel>();
+    secondModel->LoadAssets(modelPath.c_str(), modelJsonName.c_str());
+    secondModel->GetModelMatrix()->TranslateX(0.2f);
+    _models.PushBack(secondModel.get());
+    secondModel.release();
 #endif
 
     LAppDelegate::GetInstance()->GetView()->SwitchRenderingTarget(
