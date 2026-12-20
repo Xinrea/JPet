@@ -18,7 +18,7 @@ class DataManager {
   bool init();
   DataManager();
 
-  void initNotifySection();
+  void NormalizeConfig();
   // The [voice] table, created when missing; callers hold gameMutex.
   toml::table& VoiceTable();
 
@@ -27,13 +27,7 @@ class DataManager {
 
   template <typename T> T GetConfig(const std::string &section, const std::string &key, T dvalue) {
     std::lock_guard<std::recursive_mutex> lock(gameMutex);
-    T ret;
-    try {
-      ret = data.at(section).as_table()->at(key).value_or(dvalue);
-      return ret;
-    } catch(const std::exception& e) {
-      return dvalue;
-    }
+    return data[section][key].value_or(dvalue);
   }
   
   void GetWindowPos(int *x, int *y);

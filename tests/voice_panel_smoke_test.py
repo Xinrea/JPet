@@ -45,6 +45,12 @@ def main(gui=False, app=APP):
                 raise RuntimeError(f"Native window startup failed ({window.returncode}): "
                                    + (window.stdout + window.stderr).decode(errors="replace")[-2000:])
             print("PASS native pet window startup/exit")
+        else:
+            # Valid TOML with invalid section types must behave like missing
+            # settings without discarding unrelated values or valid follows.
+            Path(profile, "jpet.toml").write_text(
+                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["123", 4, "789"]\n'
+            )
         process = subprocess.Popen([str(app), "--panel-smoke-test"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -179,6 +185,10 @@ def main(gui=False, app=APP):
             assert request(port, "/api/voice/speech-model", {"action": "format"})[0] == 400
             assert request(port, "/api/voice/speech-model", {"action": "download"}, "text/plain")[0] == 403
             contents = Path(profile, "jpet.toml").read_text()
+            if not gui:
+                assert request(port, "/api/config/other")[1] == {"track": True, "dropfile": True}
+                assert re.search(r"^\s*live\s*=\s*false", contents, re.MULTILINE)
+                assert re.search(r"""followList\s*=\s*\[\s*["']123["']\s*,\s*["']789["']\s*\]""", contents)
             assert re.search(r'^\s*input_mode\s*=\s*[\"\']hold[\"\']', contents, re.MULTILINE)
             assert re.search(r'^\s*shortcut\s*=\s*[\"\']ControlRight\+Space[\"\']', contents, re.MULTILINE)
             # An empty shortcut restores the default, saved empty so it follows the platform.

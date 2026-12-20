@@ -34,6 +34,7 @@ bool DataManager::init() {
     }
   }
 
+  NormalizeConfig();
   const std::wstring oldDataPath = LAppDefine::documentPath + L"/jpet.dat";
   // initialize game data
   gameData = std::make_shared<GameData>(oldDataPath);
@@ -328,22 +329,27 @@ void DataManager::IsTracking(bool enable) {
   other->insert_or_assign("track", enable);
 }
 
-void DataManager::initNotifySection() {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("notify")) {
-    data.insert("notify", toml::table{});
-    auto notifyTable = data.at("notify").as_table();
-    notifyTable->insert("followList", toml::array{});
-    notifyTable->insert("dynamic", true);
-    notifyTable->insert("live", true);
-    notifyTable->insert("update", true);
+// Valid TOML can still have the wrong shape. Repair only known sections,
+// before exposing the settings to the render, panel and voice threads.
+void DataManager::NormalizeConfig() {
+  for (const char* section : {"window", "display", "audio", "other", "voice", "notify"}) {
+    if (data.contains(section) && !data[section].is_table()) data.erase(section);
+  }
+  data.insert("notify", toml::table{});
+  auto& notify = *data["notify"].as_table();
+  notify.insert("dynamic", true);
+  notify.insert("live", true);
+  notify.insert("update", true);
+  if (!notify["followList"].is_array()) notify.insert_or_assign("followList", toml::array{});
+  auto& list = *notify["followList"].as_array();
+  for (auto it = list.begin(); it != list.end();) {
+    if (it->is_string()) ++it;
+    else it = list.erase(it);
   }
 }
 
 void DataManager::GetNotify(bool *dynamic, bool *live, bool *update) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  initNotifySection();
-  // get followList, dynamic, live, update from data
   *dynamic = GetConfig("notify", "dynamic", true);
   *live = GetConfig("notify", "live", true);
   *update = GetConfig("notify", "update", true);
@@ -351,8 +357,6 @@ void DataManager::GetNotify(bool *dynamic, bool *live, bool *update) {
 
 void DataManager::UpdateNotify(bool dynamic, bool live, bool update) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  // update followList, dynamic, live, update in data
-  initNotifySection();
   auto notifyTable = data.at("notify").as_table();
   notifyTable->insert_or_assign("dynamic", dynamic);
   notifyTable->insert_or_assign("live", live);
@@ -362,7 +366,6 @@ void DataManager::UpdateNotify(bool dynamic, bool live, bool update) {
 std::vector<std::string> DataManager::GetFollowList() {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
   std::vector<std::string> ret;
-  initNotifySection();
   auto notifyTable = data.at("notify").as_table();
   auto& followListArray = *notifyTable->get_as<toml::array>("followList");
   for (const auto& follow : followListArray) {
