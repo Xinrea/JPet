@@ -3,40 +3,45 @@
 #include <string>
 #include <toml++/toml.hpp>
 #include <vector>
+#include <mutex>
+#include <cstdint>
+#include <nlohmann/json.hpp>
 
+#include "AudioSettings.hpp"
 #include "GameData.hpp"
-#include "GameTask.hpp"
 
 class DataManager {
  private:
   toml::table data;
   std::shared_ptr<GameData> gameData;
-  std::vector<std::shared_ptr<GameTask>> tasks;
+  std::recursive_mutex gameMutex;
   bool init();
   DataManager();
 
-  void PostProcess(const std::string& key, int value);
-
-  void initNotifySection();
+  void NormalizeConfig();
+  // The [voice] table, created when missing; callers hold gameMutex.
+  toml::table& VoiceTable();
 
  public:
   ~DataManager() { Save(); };
 
-  template <typename T> T GetConfig(const string &section, const string &key, T dvalue) {
-    T ret;
-    try {
-      ret = data.at(section).as_table()->at(key).value_or(dvalue);
-      return ret;
-    } catch(const std::exception& e) {
-      return dvalue;
-    }
+  template <typename T> T GetConfig(const std::string &section, const std::string &key, T dvalue) {
+    std::lock_guard<std::recursive_mutex> lock(gameMutex);
+    return data[section][key].value_or(dvalue);
   }
   
   void GetWindowPos(int *x, int *y);
   void UpdateWindowPos(int x, int y);
 
-  void GetAudio(int* volume, bool* mute, bool* idle_audio, bool* touch_audio);
-  void UpdateAudio(int volume, bool mute, bool idle_audio, bool touch_audio);
+  AudioSettings GetAudio();  // volumes clamped to 0-100
+  void UpdateAudio(const AudioSettings& audio);
+
+  nlohmann::json GetVoiceSettings();
+  nlohmann::json LoadVoiceHistory();
+  void SaveVoiceHistory(const nlohmann::json& history);
+  // Applies the optional fields of a settings payload, including write-only
+  // API keys, after validating all of them. Call Save to persist the TOML.
+  bool UpdateVoiceSettings(const nlohmann::json& payload, std::string& error);
 
   void GetDisplay(float* scale, bool* green, bool* rateLimit);
   void UpdateDisplay(float scale, bool green, bool rateLimit);
@@ -59,60 +64,20 @@ class DataManager {
     gameData->Update(key, value);
   }
 
-  void SetRaw(const std::string& key, int value) {
-    gameData->Update(key, value);
-    PostProcess(key, value);
-  }
-
   int GetWithDefault(const std::string& key, int default_value);
-  string GetWithDefault(const std::string& key, const string& default_value);
+  std::string GetWithDefault(const std::string& key, const std::string& default_value);
   float GetWithDefault(const std::string& key, float default_value);
 
-  void AddExp();
-  int CurrentExpDiff();
-  void FetchStar();
-
   /**
-   * @brief   Get the list of attributes.
-   * @return The list of attributes.
-   * [0]speed,[1]endurance,[2]strength,[3]will,[4]intellect,[5]exp,[6]buycnt
-   */
-  std::vector<int> GetAttributeList();
-  
-  int GetAttrLimit();
-
-  int GetAttribute(const std::string& key);
-
-  void AddAttribute(const std::string& key, int value);
-
-  void DumpTask(int id, int start_time, int end_time, int success, int status,
-                int cost_snapshot);
-
-  /**
-   * @brief   Get task status.
-   * @return  status list. [0]start_time, [1]end_time, [2]success, [3]status
+   * @brief   Status of a task in the pre-cloud save, read once to import it.
+   * @return  [0]start_time, [1]end_time, [2]success, [3]status, [4]cost_snapshot
    */
   std::vector<int> TaskStatus(int id);
-  std::vector<std::shared_ptr<GameTask>> GetTasks() {
-    if (tasks.empty()) {
-      tasks = GameTask::InitTasks();
-    }
-    return tasks;
-  }
-  std::shared_ptr<GameTask> GetCurrentTask() {
-    for (auto& task : tasks) {
-      if (task->status == TStatus::RUNNING || task->status == TStatus::WAIT_SETTLE) {
-        return task;
-      }
-    }
-    return nullptr;
-  }
+  // Serializes settings reads and writes shared with the voice tools.
+  std::recursive_mutex& GameMutex() { return gameMutex; }
 
-  void Save();
-
-  void SetResetMark();
-
-  bool IsResetMarked();
+  // On failure the previous file is intact and the live settings can be retried.
+  bool Save();
 
   static DataManager* GetInstance();
 };

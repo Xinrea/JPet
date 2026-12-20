@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include "DataManager.hpp"
+#include "GameManager.hpp"
 #include "LAppDefine.hpp"
 #include "LAppDelegate.hpp"
 #include "LAppLive2DManager.hpp"
@@ -99,20 +100,21 @@ void LAppView::Render() {
     task_progress_->Hide();
   }
 
-  time_t now = time(nullptr);
-  float p = 0;
-  auto task = DataManager::GetInstance()->GetCurrentTask();
-  if (task) {
-    p = min(float(now - task->start_time) / task->cost_snapshot, 1.0f);
-  }
+  auto* game = GameManager::GetInstance();
+  if (const int clothes = game->TakeClothesChange(); clothes >= 0) Live2DManager->SwitchClothes(clothes);
+  float p = game->TaskProgress();
   task_progress_->UpdateProgress(p);
+#ifndef __APPLE__
   // save vao
   GLint previousVAO;
   glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVAO);
+#endif
   task_progress_->Render();
   _menu->Render();
+#ifndef __APPLE__
   // restore vao
   glBindVertexArray(previousVAO);
+#endif
 }
 
 void LAppView::InitializeSprite() {
