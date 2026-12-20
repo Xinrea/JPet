@@ -10,16 +10,24 @@
 
 #include <GLFW/glfw3.h>
 #include <fstream>
-#include <sys/stat.h>
+#include <iterator>
+#include <limits>
+#include <memory>
 
 #include <Model/CubismMoc.hpp>
 #include <cstdarg>
 #include <iostream>
 #include <codecvt>
 #include <locale>
+#include <filesystem>
+#include <cmath>
+#ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
 #include <ShlObj.h>
+#else
+#include "Platform.hpp"
+#endif
 
 #include "LAppDefine.hpp"
 
@@ -33,37 +41,37 @@ double LAppPal::s_deltaTime = 0.0;
 std::wfstream LAppPal::s_logFile;
 
 void LAppPal::Init() {
-  LAppPal::s_logFile = std::wfstream(documentPath + L"\\jpet.log", std::ios::out | std::ios::app);
+  // Write UTF-8. In the default "C" locale the first non-ASCII character (a
+  // Chinese device name or message) fails the stream and drops every later line.
+#ifdef _WIN32
+  s_logFile.imbue(std::locale(std::locale::classic(), new std::codecvt_utf8_utf16<wchar_t>));
+#else
+  s_logFile.imbue(std::locale(std::locale::classic(), new std::codecvt_utf8<wchar_t>));
+#endif
+  s_logFile.open(std::filesystem::path(documentPath) / "jpet.log", std::ios::out | std::ios::app);
 }
 
 csmByte* LAppPal::LoadFileAsBytes(const string& filePath, csmSizeInt* outSize) {
-  // filePath;//
-  const char* path = filePath.c_str();
-
-  int size = 0;
-  struct stat statBuf {};
-  if (stat(path, &statBuf) == 0) {
-    size = statBuf.st_size;
-  } else {
+  // Never leave a stale/uninitialized length behind when a resource is missing.
+  *outSize = 0;
+  std::ifstream file(std::filesystem::u8path(filePath),
+                     std::ios::binary | std::ios::ate);
+  const auto size = file.tellg();
+  if (!file || size <= 0 || size > std::numeric_limits<csmSizeInt>::max()) {
     PrintLog(LogLevel::Error, "[LAppPal]Load file failed: %s", filePath.c_str());
     return nullptr;
   }
 
-  std::fstream file;
-  char* buf = new char[size];
-
-  file.open(path, std::ios::in | std::ios::binary);
-  if (!file.is_open()) {
-    if (DebugLogEnable) {
-      PrintLog("file open error: %s", filePath.c_str());
-    }
+  auto buffer = std::make_unique<csmByte[]>(static_cast<csmSizeInt>(size));
+  file.seekg(0);
+  if (!file.read(reinterpret_cast<char*>(buffer.get()),
+                 static_cast<std::streamsize>(size))) {
+    PrintLog(LogLevel::Error, "[LAppPal]Read file failed: %s", filePath.c_str());
     return nullptr;
   }
-  file.read(buf, size);
-  file.close();
 
-  *outSize = size;
-  return reinterpret_cast<csmByte*>(buf);
+  *outSize = static_cast<csmSizeInt>(size);
+  return buffer.release();
 }
 
 void LAppPal::ReleaseBytes(const csmByte* byteData) { delete[] byteData; }
@@ -82,7 +90,7 @@ void LAppPal::PrintLog(const csmChar* format, ...) {
   va_list args;
   csmChar buf[4096];
   va_start(args, format);
-  vsnprintf_s(buf, sizeof(buf), format, args);  // 標準出力でレンダリング
+  vsnprintf(buf, sizeof(buf), format, args);
 #ifdef CSM_DEBUG_MEMORY_LEAKING
   // メモリリークチェック時は大量の標準出力がはしり重いのでprintfを利用する
   std::printf(buf);
@@ -106,12 +114,12 @@ void LAppPal::PrintLog(LogLevel level, const wchar_t* format, ...) {
   va_list args;
   wchar_t buf[4096];
   va_start(args, format);
-  vswprintf_s(buf, sizeof(buf) / sizeof(wchar_t), format, args);  // 標準出力でレンダリング
+  vswprintf(buf, sizeof(buf) / sizeof(wchar_t), format, args);
   // add time info
   time_t now = time(nullptr);
   struct tm* pnow = localtime(&now);
   wchar_t timebuf[64];
-  wcsftime(timebuf, sizeof(timebuf), L"[%Y-%m-%d %H:%M:%S]", pnow);
+  wcsftime(timebuf, sizeof(timebuf) / sizeof(wchar_t), L"[%Y-%m-%d %H:%M:%S]", pnow);
   wstring levelStr = L"[INFO]";
   if (level == LogLevel::Debug) levelStr = L"[DEBUG]";
   if (level == LogLevel::Info) levelStr = L"[INFO]";
@@ -129,7 +137,7 @@ void LAppPal::PrintLog(LogLevel level, const csmChar* format, ...) {
   va_list args;
   csmChar buf[4096];
   va_start(args, format);
-  vsnprintf_s(buf, sizeof(buf), format, args);  // 標準出力でレンダリング
+  vsnprintf(buf, sizeof(buf), format, args);
 #ifdef CSM_DEBUG_MEMORY_LEAKING
   // メモリリークチェック時は大量の標準出力がはしり重いのでprintfを利用する
   std::printf(buf);
@@ -190,6 +198,16 @@ double LAppPal::EaseOut(int x) {
 
 
 std::vector<std::wstring> LAppPal::ListFolder(const std::wstring& folder_path) {
+#ifdef __APPLE__
+  std::vector<std::wstring> result;
+  std::error_code error;
+  for (const auto& entry : std::filesystem::directory_iterator(
+           std::filesystem::path(folder_path), error)) {
+    if (entry.is_regular_file() && entry.path().extension() == ".mp3")
+      result.push_back(entry.path().filename().wstring());
+  }
+  return result;
+#else
     std::vector<std::wstring> ret;
     std::wstring searchPath = folder_path + L"\\*.mp3";
     WIN32_FIND_DATAW findData;
@@ -207,9 +225,13 @@ std::vector<std::wstring> LAppPal::ListFolder(const std::wstring& folder_path) {
         std::wcout << L"Failed to read directory." << std::endl;
     }
   return ret;
+#endif
 }
 
 bool LAppPal::BrowseFile(wstring &path) {
+#ifdef __APPLE__
+  return Platform::Browse(path, false);
+#else
   OPENFILENAME ofn; // 公共对话框结构体
   wchar_t szFile[MAX_PATH]; // 缓冲区存放文件名
 
@@ -219,7 +241,7 @@ bool LAppPal::BrowseFile(wstring &path) {
   ofn.hwndOwner = NULL;
   ofn.lpstrFile = szFile;
   ofn.lpstrFile[0] = '\0';
-  ofn.nMaxFile = sizeof(szFile);
+  ofn.nMaxFile = static_cast<DWORD>(std::size(szFile));
   ofn.lpstrFilter = L"可执行文件\0*.exe\0";
   ofn.nFilterIndex = 1;
   ofn.lpstrFileTitle = NULL;
@@ -233,9 +255,13 @@ bool LAppPal::BrowseFile(wstring &path) {
     return true;
   }
   return false;
+#endif
 }
 
 bool LAppPal::BrowseFolder(wstring &path) {
+#ifdef __APPLE__
+    return Platform::Browse(path, true);
+#else
     bool ret = false;
     BROWSEINFO bi;
     ZeroMemory(&bi, sizeof(bi));
@@ -259,4 +285,5 @@ bool LAppPal::BrowseFolder(wstring &path) {
         }
     }
     return ret;
+#endif
 }
