@@ -120,7 +120,6 @@ json ApplySettings(const json& request) {
   } else if (action == "add_watch" || action == "remove_watch") {
     section = "notifications";
     // The watcher mutex must not be taken while holding GameMutex.
-    ReadSettingsValues(section); // Initialize notify defaults before changing its list.
     if (!app->GetUserStateManager()) return Fail("通知服务尚未就绪");
     const auto uid = request.at("uid").get<std::string>();
     if (action == "add_watch") { app->AddWatch(uid); data->AddFollow(uid); }
