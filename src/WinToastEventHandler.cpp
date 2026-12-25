@@ -18,7 +18,7 @@ void WinToastEventHandler::toastActivated() const {
   }
   if (url == "TASK_COMPLETE") {
     LAppDelegate::GetInstance()->ForceShowPanel();
-    PanelServer::GetInstance()->Notify("TASK_COMPLETE");
+    PanelServer::GetInstance()->Notify("OPEN_TASKS");
     return;
   }
   if (url == "SOFTWARE_UPDATE") {

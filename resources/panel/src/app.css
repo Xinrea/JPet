@@ -79,9 +79,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .setting-field > label > span { font-size: 10px; color: #a1a38f; font-weight: 500; }
 .setting-help { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 8px 0; }
 .setting-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-.setting-tip { display: flex; gap: 8px; padding: 12px; margin-top: 13px; background: #f8faef; border: 1px solid #e9edda; border-radius: 8px; color: #96a26f; }
-.setting-tip svg { flex-shrink: 0; margin-top: 2px; }
-.setting-tip p { font-size: 11px; line-height: 1.7; }
 .account-card { display: flex; align-items: center; gap: 13px; padding: 15px 0; }
 .account-avatar { height: 60px; width: 60px; flex-shrink: 0; object-fit: cover; border-radius: 15px; border: 3px solid white; outline: 1px solid #e6ebdb; background: #f1f7e4; box-shadow: 0 3px 0 #e6ebdb; }
 .account-copy { min-width: 0; }

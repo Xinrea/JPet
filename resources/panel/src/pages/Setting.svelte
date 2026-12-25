@@ -15,6 +15,8 @@
   import fanAvatar from "../assets/fan.png";
   import { sse } from "../sse.js";
   import { onDestroy } from "svelte";
+  export let active;
+  let visible = !document.hidden;
   // audio: the panel shows mute buttons; the server stores whether touch/idle voices play
   let _volume = 20;
   let _mute = false;
@@ -25,7 +27,7 @@
   // display
   let _green = false;
   let _limit = false;
-  let _scale = "1.0";
+  let _scale = 1;
   // notify
   let _uid = "";
   let _watch_list = [];
@@ -46,168 +48,113 @@
     { value: 2, name: "网站" },
     { value: 3, name: "设置面板" },
   ];
-  function loadLocalSettings() {
-    // get from server
-    fetch("/api/config/audio")
-      .then((res) => res.json())
-      .then((data) => {
-        _volume = data.volume;
-        _mute = data.mute;
-        _touch_volume = data.touch_volume;
-        _touch_mute = !data.touch_audio;
-        _idle_volume = data.idle_volume;
-        _idle_mute = !data.idle_audio;
-      });
-    fetch("/api/config/display")
-      .then((res) => res.json())
-      .then((data) => {
-        _green = data.green;
-        _limit = data.limit;
-        _scale = data.scale;
-      });
-    fetch("/api/config/notify")
-      .then((res) => res.json())
-      .then((data) => {
-        console.log(data);
-        _watch_list = data.watch_list ? data.watch_list : [];
-        _dynamic = data.dynamic;
-        _live = data.live;
-        _update = data.update;
-      });
-    fetch("/api/config/shortcut")
-      .then((res) => res.json())
-      .then((data) => {
-        _shortcuts = data;
-      });
-    fetch("/api/config/other")
-      .then((res) => res.json())
-      .then((data) => {
-        _track = data.track;
-        _dropfile = data.dropfile;
-      });
+  const sections = { audio: "声音", display: "显示", notify: "通知", other: "桌面互动", shortcut: "轮盘" };
+  const byCategory = { general: ["display", "other"], sound: ["audio"], notify: ["notify"], shortcut: ["shortcut"] };
+  let saved = {}, saving = {}, errors = {};
+  const reads = {}, reload = new Set();
+
+  function apply(section, data) {
+    if (section === "audio") {
+      _volume = data.volume; _mute = data.mute;
+      _touch_volume = data.touch_volume; _touch_mute = !data.touch_audio;
+      _idle_volume = data.idle_volume; _idle_mute = !data.idle_audio;
+    } else if (section === "display") {
+      _green = data.green; _limit = data.limit; _scale = data.scale;
+    } else if (section === "notify") {
+      _dynamic = data.dynamic; _live = data.live; _update = data.update;
+      _watch_list = data.watch_list || [];
+    } else if (section === "other") {
+      _track = data.track; _dropfile = data.dropfile;
+    } else if (section === "shortcut") {
+      _shortcuts = data.map(item => ({ ...item }));
+    }
   }
-  let settingsUnsubscribe;
-  function init() {
-    loadLocalSettings();
-    account_initial_timer = setTimeout(() => loadAccount(), 1000);
-    account_refresh_timer = setInterval(() => loadAccount(), 10 * 1000);
-    settingsUnsubscribe = sse.subscribe((e) => {
-      if (!e) {
-        return;
-      }
-      console.log("SSE:", e);
-      if (e.data === "SETTINGS_UPDATE") loadLocalSettings();
-      if (e.data == "NOTIFY_UPDATE") {
-        fetch("/api/config/notify")
-          .then((res) => res.json())
-          .then((data) => {
-            console.log(data);
-            _watch_list = data.watch_list ? data.watch_list : [];
-          });
-      }
-    });
+
+  async function loadSection(section) {
+    if (!active || document.hidden) return;
+    if (saving[section]) { reload.add(section); return; }
+    reads[section]?.abort();
+    const request = reads[section] = new AbortController();
+    try {
+      const response = await fetch(`/api/config/${section}`, { cache: "no-store", signal: request.signal });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (request !== reads[section]) return;
+      apply(section, data);
+      saved[section] = data;
+      errors[section] = "";
+    } catch {
+      if (request === reads[section]) errors[section] = `无法读取${sections[section]}设置`;
+    }
+  }
+
+  function loadLocalSettings() {
+    for (const section of byCategory[category]) loadSection(section);
+  }
+  const settingsUnsubscribe = sse.subscribe(({ data }) => {
+    if (data === "SETTINGS_UPDATE" || data === "RESYNC") loadLocalSettings();
+    if (data === "NOTIFY_UPDATE" && category === "notify") loadSection("notify");
+  });
+
+  // Keep a confirmed snapshot per section. A late GET must never undo an edit.
+  async function save(section, payload, method = "POST", index = null) {
+    if (!saved[section] || saving[section]) return;
+    reads[section]?.abort();
+    reads[section] = null;
+    saving[section] = true;
+    errors[section] = "";
+    try {
+      const path = index === null ? section : `${section}/${index}`;
+      const response = await fetch(`/api/config/${path}`, {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error();
+      if (section === "shortcut") saved.shortcut[index] = { ...payload };
+      else if (method !== "POST") {
+        const data = await response.json();
+        saved.notify.watch_list = _watch_list = data.watch_list || [];
+        if (method === "PUT") _uid = "";
+      } else saved[section] = { ...saved[section], ...payload };
+    } catch {
+      apply(section, saved[section]);
+      errors[section] = `${sections[section]}设置保存失败，请重试`;
+    } finally {
+      saving[section] = false;
+      if (reload.delete(section)) loadSection(section);
+    }
   }
   function updateAudio() {
-    // post to server
-    fetch("/api/config/audio", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        volume: _volume,
-        mute: _mute,
-        touch_volume: _touch_volume,
-        touch_audio: !_touch_mute,
-        idle_volume: _idle_volume,
-        idle_audio: !_idle_mute,
-      }),
-    });
+    save("audio", { volume: _volume, mute: _mute, touch_volume: _touch_volume, touch_audio: !_touch_mute,
+      idle_volume: _idle_volume, idle_audio: !_idle_mute });
   }
   function updateDisplay() {
-    // post to server
-    fetch("/api/config/display", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        green: _green,
-        limit: _limit,
-        scale: parseFloat(_scale),
-      }),
-    });
+    const scale = Number(_scale);
+    if (!Number.isFinite(scale) || scale < 0.1 || scale > 3) {
+      apply("display", saved.display);
+      errors.display = "角色缩放需在 0.1 到 3 倍之间";
+      return;
+    }
+    save("display", { green: _green, limit: _limit, scale });
   }
   function updateNotify() {
-    // post to server
-    fetch("/api/config/notify", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        dynamic: _dynamic,
-        live: _live,
-        update: _update,
-      }),
-    });
+    save("notify", { dynamic: _dynamic, live: _live, update: _update });
   }
   function updateShortcut(index, item) {
-    fetch(`/api/config/shortcut/${index}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(item),
-    });
+    save("shortcut", { ...item }, "POST", index);
   }
   function updateOther() {
-    // post to server
-    fetch("/api/config/other", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        track: _track,
-        dropfile: _dropfile,
-      }),
-    });
+    save("other", { track: _track, dropfile: _dropfile });
   }
-  function removeWatch(id) {
-    fetch("/api/config/notify", {
-      method: "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ uid: id }),
-    })
-      .then((res) => {
-        console.log(res);
-        return res.json();
-      })
-      .then((data) => {
-        _watch_list = Array.isArray(data.watch_list) ? data.watch_list : [];
-      });
+  function removeWatch(uid) {
+    save("notify", { uid }, "DELETE");
   }
   function addWatch() {
-    let body = JSON.stringify({ uid: _uid });
-    fetch("/api/config/notify", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: body,
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        _watch_list = Array.isArray(data.watch_list) ? data.watch_list : [];
-        _uid = "";
-        console.log(_watch_list);
-      });
+    const uid = _uid.trim();
+    if (!/^[1-9]\d{0,19}$/.test(uid)) { errors.notify = "请输入有效的 B 站 UID"; return; }
+    save("notify", { uid }, "PUT");
   }
-  // acount
-  export let account_info = null;
+
+  let account_info = null;
   let account_modal = false;
   let account_error = "";
   let qr_status = "等待扫码";
@@ -216,7 +163,6 @@
   let status_controller = null;
   let login_generation = 0;
   let account_refresh_timer = null;
-  let account_initial_timer = null;
   let account_load_controller = null;
   let account_load_generation = 0;
   let qr_key = "";
@@ -344,16 +290,25 @@
       account_error = `注销失败：${e.message || "网络错误"}`;
     }
   }
-  init();
+  $: if (active && category) loadLocalSettings();
+  $: {
+    clearInterval(account_refresh_timer);
+    if (active && visible && category === "general") {
+      loadAccount();
+      account_refresh_timer = setInterval(loadAccount, 10000);
+    }
+  }
   onDestroy(() => {
-    settingsUnsubscribe?.();
+    settingsUnsubscribe();
+    for (const request of Object.values(reads)) request?.abort();
     stopQrPolling();
     if (account_refresh_timer) clearInterval(account_refresh_timer);
-    if (account_initial_timer) clearTimeout(account_initial_timer);
     invalidateAccountLoads();
   });
   $: if (!account_modal) stopQrPolling();
 </script>
+
+<svelte:document on:visibilitychange={() => visible = !document.hidden} />
 
 <div class="settings-page">
   <div class="settings-categories" aria-label="设置分类">
@@ -364,17 +319,20 @@
     {/each}
   </div>
 
+  {#each byCategory[category] as section}
+    {#if errors[section]}<p class="feedback error" role="alert">{errors[section]} <button class="underline" on:click={() => loadSection(section)}>重新加载</button></p>{/if}
+  {/each}
   <div class="settings-grid" class:section-hidden={category !== "general"}>
-    <SettingCard title="账号设置" description="和轴伊一起开启每一天" icon="user">
+    <SettingCard title="B 站账号" icon="user">
       {#if account_info?.login}
         <div class="account-card">
           {#key account_info.info.avatar}
             <img src={account_info.info.avatar || fanAvatar} alt={`${account_info.info.uname}的头像`} class="account-avatar"
               on:error={(event) => { const image = /** @type {HTMLImageElement} */ (event.currentTarget); if (image.getAttribute("src") !== fanAvatar) image.src = fanAvatar; }} />
           {/key}
-          <div class="account-copy"><strong>{account_info.info.uname}</strong><span class="level-badge">轴芯等级 Lv.{account_info.info.level}</span><p>等级能起到与智力类似的效果</p></div>
+          <div class="account-copy"><strong>{account_info.info.uname}</strong><span class="level-badge">轴芯等级 Lv.{account_info.info.level}</span><p>轴芯等级越高，每分钟获得的经验越多。</p></div>
         </div>
-        <Button color="alternative" size="sm" on:click={logout}>注销登录</Button>
+        <Button color="alternative" size="sm" on:click={logout}>退出登录</Button>
       {:else}
         <div class="account-card"><img src={fanAvatar} alt="" class="account-avatar" /><div class="account-copy"><strong>{account_info ? "还没有登录" : "正在读取账号…"}</strong><p>登录 B 站账号，获得轴芯等级加成。</p></div></div>
         <Button on:click={() => account_modal = true} size="sm"><UiIcon name="user" size={16} /><span class="ml-2">Bilibili 登录</span></Button>
@@ -382,21 +340,20 @@
       {#if account_error}<p class="feedback error" role="alert">{account_error}</p>{/if}
     </SettingCard>
 
-    <SettingCard title="显示设置" description="调整适合你的桌面效果" icon="display">
+    <SettingCard title="显示设置" icon="display" disabled={!saved.display || saving.display}>
       <SettingToggle label="绿幕" description="便于直播或录制时抠像" bind:checked={_green} on:change={updateDisplay} />
       <SettingToggle label="限制帧率" description="减少渲染时的资源占用" bind:checked={_limit} on:change={updateDisplay} />
-      <div class="setting-field"><label for="scale">角色缩放<span>0 – 3 倍</span></label><Input id="scale" type="number" min={0} max={3} step={0.1} bind:value={_scale} on:change={updateDisplay} /></div>
+      <div class="setting-field"><label for="scale">角色缩放<span>0.1 – 3 倍</span></label><Input id="scale" type="number" min={0.1} max={3} step={0.1} bind:value={_scale} on:change={updateDisplay} /></div>
     </SettingCard>
 
-    <SettingCard title="桌面互动" description="让轴伊的陪伴更合心意" icon="cursor">
+    <SettingCard title="桌面互动" icon="cursor" disabled={!saved.other || saving.other}>
       <SettingToggle label="鼠标追踪" description="角色视线跟随鼠标移动" bind:checked={_track} on:change={updateOther} />
       <SettingToggle label="文件回收站" description="将文件拖给角色，移入回收站" bind:checked={_dropfile} on:change={updateOther} />
-      <div class="setting-tip"><UiIcon name="spark" size={17} /><p>角色上的轮盘菜单，可以快速打开常用程序与网页。</p></div>
     </SettingCard>
   </div>
 
   <div class="settings-grid" class:section-hidden={category !== "sound"}>
-    <SettingCard title="角色音频" description="熟悉的声音，随时陪在身边" icon="sound">
+    <SettingCard title="角色音频" icon="sound" disabled={!saved.audio || saving.audio}>
       <SettingVolume label="总音量" description="角色语音和对话回复的整体音量" bind:volume={_volume} bind:muted={_mute} on:change={updateAudio} />
       <SettingVolume label="互动语音" description="触摸角色时播放的语音" bind:volume={_touch_volume} bind:muted={_touch_mute} silenced={_mute} on:change={updateAudio} />
       <SettingVolume label="闲置语音" description="闲置时偶尔播放的角色语音" bind:volume={_idle_volume} bind:muted={_idle_mute} silenced={_mute} on:change={updateAudio} />
@@ -406,11 +363,11 @@
   </div>
 
   <div class="settings-grid" class:section-hidden={category !== "notify"}>
-    <SettingCard title="关注列表" description="不错过关注用户的新消息" icon="user">
+    <SettingCard title="关注列表" icon="user" disabled={!saved.notify || saving.notify}>
       <div class="watch-list">{#each _watch_list as item}<span class="watch-chip">{item.uname || item.uid}<button aria-label={`移除关注 ${item.uname || item.uid}`} on:click={() => removeWatch(item.uid)}>×</button></span>{:else}<p class="setting-help">还没有关注用户，添加一个 UID 开始接收提醒。</p>{/each}</div>
       <form class="watch-add" on:submit|preventDefault={addWatch}><Input aria-label="用户 UID" placeholder="输入 B 站用户 UID" bind:value={_uid} /><Button type="submit" size="sm" disabled={!_uid.trim()}>添加</Button></form>
     </SettingCard>
-    <SettingCard title="通知偏好" description="选择你想收到的提醒" icon="bell">
+    <SettingCard title="通知偏好" icon="bell" disabled={!saved.notify || saving.notify}>
       <SettingToggle label="动态提醒" description="关注用户发布新动态时通知" bind:checked={_dynamic} on:change={updateNotify} />
       <SettingToggle label="直播提醒" description="关注用户开播时通知" bind:checked={_live} on:change={updateNotify} />
       <SettingToggle label="软件更新提醒" description="发现 JPet 新版本时通知" bind:checked={_update} on:change={updateNotify} />
@@ -419,7 +376,7 @@
   </div>
 
   <div class:section-hidden={category !== "shortcut"}>
-    <SettingCard title="轮盘菜单" description="四个方向，直达你的常用入口" icon="wheel">
+    <SettingCard title="轮盘菜单" icon="wheel" disabled={!saved.shortcut || saving.shortcut}>
       <p class="setting-help">为每个方向选择一种操作。程序和文件夹可通过右侧按钮选择，网站可直接填写地址。</p>
       {#each _shortcuts as item, i}
         <div class="shortcut-row"><span class="shortcut-direction">{["↑", "→", "↓", "←"][i]}<small>{["上", "右", "下", "左"][i]}</small></span>

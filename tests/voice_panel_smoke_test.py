@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -30,7 +31,7 @@ def request(port, path, payload=None, content_type="application/json"):
         return error.code, json.load(error)
 
 
-def main(gui=False, app=APP):
+def main(gui=False, app=APP, saved_endpoint=None):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -45,6 +46,11 @@ def main(gui=False, app=APP):
                 raise RuntimeError(f"Native window startup failed ({window.returncode}): "
                                    + (window.stdout + window.stderr).decode(errors="replace")[-2000:])
             print("PASS native pet window startup/exit")
+        if saved_endpoint:
+            # Only the presence flag is needed. Never put a test secret in the keychain.
+            Path(profile, "jpet.toml").write_text(
+                f'[voice]\nchat_provider = "thirdparty"\nchat_key_thirdparty = true\nchat_base_url = "{saved_endpoint}"\n'
+            )
         process = subprocess.Popen([str(app), "--panel-smoke-test"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -62,6 +68,21 @@ def main(gui=False, app=APP):
             else:
                 raise RuntimeError("Panel server did not start")
             assert code == 200 and not {"api_key", "has_api_key", "workspace_id"} & config.keys()
+            if saved_endpoint:
+                assert config["chat_keys"]["thirdparty"] and config["chat_base_url"] == saved_endpoint
+                changed = {"chat_provider": "thirdparty", "chat_base_url": "https://new.example.org/v1"}
+                code, result = request(port, "/api/config/voice", changed)
+                assert code == 400 and "API Key" in result["error"]
+                assert request(port, "/api/config/voice")[1]["chat_base_url"] == saved_endpoint
+                assert request(port, "/api/config/voice", {"input_mode": "hold"})[0] == 200
+                assert request(port, "/api/config/voice", {"chat_provider": "deepseek"})[0] == 200
+                assert request(port, "/api/config/voice", changed)[0] == 400
+                print("PASS third-party key stays bound to its endpoint across provider changes")
+                return
+            # Invalid scales must be rejected before touching the native window.
+            for scale in [0, -1, 0.09, 3.1, None, True, "1"]:
+                code, result = request(port, "/api/config/display", {"green": False, "limit": False, "scale": scale})
+                assert code == 400 and "缩放" in result["error"], (scale, result)
             # No chat service is chosen until the user picks one; each service keeps its own key.
             assert config["input_mode"] == "toggle" and config["chat_provider"] == "" and config["chat_model"] == "" and config["chat_base_url"] == ""
             assert [provider["id"] for provider in config["chat_providers"]] == ["deepseek", "openrouter", "thirdparty"]
@@ -111,6 +132,12 @@ def main(gui=False, app=APP):
                 assert missing.code == 404
             voice = request(port, "/api/voice")[1]
             assert voice["microphone_on"] is False and voice["input_mode"] == "hold" and voice["model"] == ""
+            if sys.platform == "darwin":
+                # Reading status must not prompt, and untrusted requests must not reach AVFoundation.
+                assert voice["microphone_permission"] in {"not_determined", "authorized", "denied", "restricted"}
+                assert request(port, "/api/voice/microphone-permission", {}, "text/plain")[0] == 403
+            else:
+                assert "microphone_permission" not in voice
             assert set(voice["available_tools"]) == {"get_game_profile", "get_game_clothes", "get_task_catalog", "get_current_task", "get_task_queue", "get_task_history", "get_game_achievements", "get_game_statistics", "game_action", "jpet_settings", "web_search", "web_fetch", "bilibili", "open_url"}  # view_desktop needs a model that reads images
             # Recognition (SenseVoice) and synthesis (Qwen3-TTS) download as one model set.
             assert voice["speech_model"]["state"] == "missing" and voice["speech_model"]["total"] > 1_500_000_000
@@ -205,3 +232,4 @@ if __name__ == "__main__":
     parser.add_argument("--app", type=Path, default=APP, help="Native executable to verify")
     args = parser.parse_args()
     main(args.gui, args.app)
+    main(app=args.app, saved_endpoint="https://original.example.org/v1")

@@ -12,7 +12,7 @@
   let error = "";
   let saveError = "";
   let sendError = "";
-  let draft = "";
+  export let draft = "";
   let sending = false;
   let status = { state: "idle", message: "", replying: false, shortcut: "Option" };
   let dismissedError = "";
@@ -67,7 +67,7 @@
   function onScroll() { stickToBottom = nearBottom(); }
 
   async function refresh() {
-    if (destroyed || refreshing) return;
+    if (destroyed || refreshing || document.hidden) return;
     refreshing = true;
     controller = new AbortController();
     try {
@@ -95,7 +95,7 @@
   // Poll quickly while Joi replies so streamed text appears as it arrives.
   function schedule() {
     clearTimeout(timer);
-    if (!destroyed) timer = setTimeout(() => { if (document.hidden) schedule(); else refresh(); }, replying ? 400 : 1500);
+    if (!destroyed && !document.hidden) timer = setTimeout(refresh, replying ? 400 : 1500);
   }
 
   async function send(text = draft) {
@@ -110,7 +110,7 @@
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "消息发送失败，请重试");
-      if (text === draft) draft = "";
+      if (!destroyed && text === draft) draft = "";
       stickToBottom = true;
       status = { ...status, replying: true };
     } catch (failure) {
@@ -141,6 +141,7 @@
   }
 
   onMount(() => {
+    resize();
     refresh();
     viewport()?.addEventListener("scroll", onScroll, { passive: true });
   });
@@ -152,10 +153,12 @@
   });
 </script>
 
+<svelte:document on:visibilitychange={() => document.hidden ? clearTimeout(timer) : refresh()} />
+
 <section class="chat-page" aria-label="AI 对话" bind:this={page}>
   <div class="chat-toolbar game-card">
     <span class="summary-icon"><UiIcon name="chat" size={24} /></span>
-    <div class="summary-copy"><h2>和轴伊聊天</h2><p>打字或按 {status.shortcut || "Option"} 语音聊天，两种方式共用同一段对话。最近 {limit} 条消息保存在本机。</p></div>
+    <div class="summary-copy"><h2>轴伊</h2><p>语音快捷键：{status.shortcut || "Option"}。文字和语音共用对话记录，本机保留最近 {limit} 条消息。</p></div>
   </div>
 
   {#if error || saveError}<div class="history-error" role="alert">{error || saveError}{#if error}<button on:click={refresh} disabled={refreshing}>重新加载</button>{/if}</div>{/if}
@@ -164,13 +167,10 @@
     {#if loading}
       <div class="history-empty" role="status"><UiIcon name="chat" size={34} /><h2>正在读取对话…</h2></div>
     {:else if error && records.length === 0}
-      <div class="history-empty"><UiIcon name="chat" size={34} /><h2>暂时无法读取对话</h2><p>点击重新加载，再试一次。</p></div>
+      <div class="history-empty"><UiIcon name="chat" size={34} /><h2>暂时无法读取对话</h2></div>
     {:else if records.length === 0 && !replying}
       <div class="history-empty">
-        <span class="empty-avatar"><UiIcon name="spark" size={28} /></span>
-        <h2>和轴伊说点什么吧</h2>
-        <p>轴伊可以查询和安排任务、调整设置、上网搜索，或者只是陪你聊聊天。</p>
-        <div class="suggestions">{#each suggestions as suggestion}<button on:click={() => send(suggestion)} disabled={sending}>{suggestion}</button>{/each}</div>
+        <div class="suggestions" role="group" aria-label="快捷消息">{#each suggestions as suggestion}<button on:click={() => send(suggestion)} disabled={sending}>{suggestion}</button>{/each}</div>
       </div>
     {:else}
       {#each visible as item, index (item.id)}
@@ -259,8 +259,6 @@
   .chat-thread { flex: 1; display: flex; flex-direction: column; gap: 14px; min-height: 280px; padding: 20px 18px; border: 1px solid #e7ecde; border-radius: 14px; background: #fff; }
   .history-empty { display: flex; align-items: center; flex-direction: column; gap: 10px; margin: auto; padding: 32px 12px; text-align: center; color: #96b377; }
   .history-empty h2 { font-size: 16px; color: var(--ink); font-weight: 800; }
-  .history-empty p { max-width: 400px; font-size: 12px; line-height: 1.9; color: var(--muted); }
-  .empty-avatar { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 18px; color: var(--green-ink); background: #ecf6dd; }
   .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; max-width: 460px; }
   .suggestions button { padding: 8px 12px; border: 1px solid #dce6cf; border-radius: 18px; background: #f8fbf2; color: var(--green-ink); font-size: 12px; font-weight: 700; }
   .suggestions button:hover { background: #ecf6dd; }

@@ -1,7 +1,8 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { createEventDispatcher, onDestroy } from "svelte";
+  import { visibleInterval } from "../visibleInterval.js";
   import AttributeIcon from "../components/AttributeIcon.svelte";
-  import { Button, Tooltip } from "flowbite-svelte";
+  import { Button, Modal, Tooltip } from "flowbite-svelte";
   import ClockIcon from "../assets/clock.svg";
   import ClothesIcon from "../assets/clothes.svg";
   import StarIcon from "../assets/star.png";
@@ -23,9 +24,8 @@
   let error = "";
   let statusError = "";
   let requestVersion = 0;
-  let clockTimer;
-  let refreshTimer;
-  let unsubscribe;
+  let confirmUpgrade = false;
+  const dispatch = createEventDispatcher();
 
   function updateClock() {
     const elapsed = currentTask ? (performance.now() - stateReceivedAt) / 1000 : 0;
@@ -33,6 +33,8 @@
   }
 
   function applyState(data) {
+    if (data.queue_capacity !== queueCapacity || data.queue_upgrade?.cost !== queueUpgrade?.cost ||
+        !data.queue_upgrade?.available) confirmUpgrade = false;
     currentTask = data.current ?? null;
     stateReceivedAt = performance.now();
     taskList = data.list ?? [];
@@ -44,7 +46,7 @@
   }
 
   async function updateStatus() {
-    if (busy || loading) return;
+    if (busy || loading || document.hidden) return;
     loading = true;
     const version = ++requestVersion;
     try {
@@ -76,6 +78,7 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "任务操作失败，请重试。");
       applyState(data);
+      if (url === "/api/task/queue/upgrade") dispatch("refresh");
     } catch (failure) {
       error = failure.message || "任务操作失败，请重试。";
       reportFrontendError("[Task] action failed", failure);
@@ -108,19 +111,14 @@
 
   $: queueBlocked = !currentTask && queue.length > 0 && calcRate(queue[0]) === 0;
 
-  onMount(() => {
-    updateStatus();
-    clockTimer = setInterval(updateClock, 1000);
-    refreshTimer = setInterval(updateStatus, 5000);
-    unsubscribe = sse.subscribe((event) => {
-      if (event?.data === "UPDATE" || event?.data === "TASK_COMPLETE") updateStatus();
-    });
+  visibleInterval(updateClock, 1000, false);
+  visibleInterval(updateStatus, 5000);
+  const unsubscribe = sse.subscribe(({ data }) => {
+    if (data === "UPDATE" || data === "TASK_COMPLETE" || data === "RESYNC") updateStatus();
   });
 
   onDestroy(() => {
-    clearInterval(clockTimer);
-    clearInterval(refreshTimer);
-    unsubscribe?.();
+    unsubscribe();
     ++requestVersion;
   });
 </script>
@@ -180,7 +178,7 @@
           <span class="flex items-center gap-1 text-sm text-gray-600"><img src={StarIcon} class="h-4 w-4" alt="" />持有 {queueUpgrade.stars} 颗星星</span>
           {#if queueUpgrade.cost !== null}
             <Button color="alternative" size="xs" disabled={busy || !queueUpgrade.available}
-              on:click={() => taskAction("/api/task/queue/upgrade")}>解锁第 {queueCapacity + 1} 个位置 · {queueUpgrade.cost} 颗星星</Button>
+              on:click={() => confirmUpgrade = true}>解锁第 {queueCapacity + 1} 个位置 · {queueUpgrade.cost} 颗星星</Button>
             <p class="w-full text-xs text-gray-500">解锁后永久保留。{!queueUpgrade.available ? `星星不足，还需 ${queueUpgrade.cost - queueUpgrade.stars} 颗星星。` : ""}</p>
           {:else}
             <span class="text-sm text-lime-700">队列容量已全部解锁</span>
@@ -193,7 +191,7 @@
         </p>
       {/if}
       {#if queue.length === 0}
-        <p class="py-2 text-sm text-gray-400">队列为空。可以从下方添加任务，排完后自动结束。</p>
+        <p class="py-2 text-sm text-gray-400">队列为空，可从下方添加任务。</p>
       {:else}
         <ol class="divide-y divide-gray-100">
           {#each queue as task, index (task.entry_id)}
@@ -301,6 +299,17 @@
     </div>
   </div>
 </div>
+
+<Modal title="扩充任务队列" bind:open={confirmUpgrade} size="xs" autoclose>
+  {#if queueUpgrade?.available}
+    <p class="text-sm leading-relaxed">消耗 {queueUpgrade.cost} 颗星星，永久解锁第 {queueCapacity + 1} 个位置。解锁后剩余 {queueUpgrade.stars - queueUpgrade.cost} 颗星星。</p>
+    <p class="mt-2 text-sm leading-relaxed">经验加成和属性上限会降低，超出上限的属性点将转为经验。</p>
+    <div class="setting-actions">
+      <Button color="alternative">取消</Button>
+      <Button disabled={busy} on:click={() => taskAction("/api/task/queue/upgrade")}>确认解锁</Button>
+    </div>
+  {/if}
+</Modal>
 
 <style>
   .task { border-radius: 14px; border: 1px solid var(--line); background: white; box-shadow: var(--card-shadow); overflow: hidden; }

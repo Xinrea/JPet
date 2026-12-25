@@ -1,5 +1,6 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { createEventDispatcher } from "svelte";
+  import { visibleInterval } from "../visibleInterval.js";
   import { Tooltip, Button, Modal } from "flowbite-svelte";
   import speedIcon from "../assets/at-sp.png";
   import enduranceIcon from "../assets/at-end.png";
@@ -67,21 +68,16 @@
   export let buycost = 0;
   export let revertgain = 0;
   export let starAvailable = false;
+  export let attrLimit = 100;
+  export let receivedAt;
+  const dispatch = createEventDispatcher();
   let error = "";
   let busy = false;
 
   $: currentExp = attributes.exp;
-  let timeToNextPoint = 60;
-  let receivedAt = 0;
-  $: { expProgress; receivedAt = performance.now(); }
-  function updateTimeToNextPoint() {
-    const elapsed = (performance.now() - receivedAt) / 1000;
-    timeToNextPoint = Math.max(0, 60 - expProgress - elapsed);
-  }
-  onMount(() => {
-    const timer = setInterval(updateTimeToNextPoint, 100);
-    return () => clearInterval(timer);
-  });
+  let now = performance.now();
+  $: timeToNextPoint = Math.max(0, 60 - expProgress - Math.max(0, now - receivedAt) / 1000);
+  visibleInterval(() => now = performance.now(), 100);
   async function gameAction(url, method = "POST") {
     if (busy) return;
     busy = true; error = "";
@@ -89,6 +85,7 @@
       const response = await fetch(url, { method });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "操作失败，请重试");
+      dispatch("refresh");
     } catch (failure) { error = failure.message; }
     finally { busy = false; }
   }
@@ -101,14 +98,14 @@
     if (currentExp < buycost) {
       return;
     }
-    if (attributes[targetAttr] >= 100 + 10 * starcnt) {
+    if (attributes[targetAttr] >= attrLimit) {
       return;
     }
     gameAction(`/api/attr/${targetAttr}`);
   }
   function revertHandle() {
-    if (attributes[targetAttr] <= 0) {
-      error = "属性值不足"; return;
+    if (!attributes.buycnt || attributes[targetAttr] <= 0) {
+      error = "没有可返还的属性点"; return;
     }
     gameAction(`/api/attr/${targetAttr}`, "DELETE");
   }
@@ -141,48 +138,54 @@
     "鼠标中键点击加点可以跳过确认",
   ];
   let cur_tip = 0;
-  const tipTimer = setInterval(() => {
+  visibleInterval(() => {
     cur_tip = Math.floor(Math.random() * tooltips.length);
-  }, 10000);
-  onDestroy(() => clearInterval(tipTimer));
+  }, 10000, false);
 </script>
 
 <div class="profile-page">
   {#if error}<p class="feedback error" role="alert">{error}</p>{/if}
   <section class="companion-card game-card">
     <div class="character-stage"><span class="character-spark spark-one">✦</span><span class="character-spark spark-two">✧</span><img src={clothesImages[clothes.current]} alt="轴伊的当前衣装" /><span class="character-name">轴伊 <small>Joi</small></span></div>
-    <div class="growth-summary"><span class="growth-eyebrow">一起积攒的成长</span>
+    <div class="growth-summary">
       <div class="exp-ring"><Progress max={60} value={60 - timeToNextPoint}><div class="exp-value"><strong>{currentExp.toLocaleString()}</strong><span>EXP</span></div></Progress></div>
       <p class="next-exp">下次获得 +{expdiff} EXP</p>
       <div class="stars-row"><span>当前星级</span><button class="star-button" aria-label="提升星级" disabled={busy} on:click={() => starModal = true}>
         {#if starcnt > 0}{#each { length: Math.floor(starcnt / 5) } as _}<img alt="五星" src={crownIcon} />{/each}{#each { length: starcnt % 5 } as _}<img alt="一星" src={starIcon} />{/each}{:else}<img alt="零星" src={starOutlineIcon} />{/if}<span>＋</span>
       </button><Tooltip>星星提升经验获取量和属性上限、降低任务成功率，也可消耗星星解锁任务队列容量</Tooltip></div>
-      <div id="buff-ref" class="buff-row">{#each buffs as buff}<BuffIcon type={buff} />{:else}<span>期待下一次成长加成</span>{/each}</div>
+      <div id="buff-ref" class="buff-row">{#each buffs as buff}<BuffIcon type={buff} />{:else}<span>暂无加成</span>{/each}</div>
     </div>
   </section>
 
-  <section class="attribute-section"><div class="section-title"><UiIcon name="spark" size={18} /><h2>成长属性</h2><span>上限 {100 + 10 * starcnt}</span></div>
+  <section class="attribute-section"><div class="section-title"><UiIcon name="spark" size={18} /><h2>成长属性</h2><span>上限 {attrLimit}</span></div>
     <div class="attribute-grid">{#each attributeArray as attr, i}<div class="attribute-card game-card" style={`--attribute-color: ${["#6bb8c5", "#e58ca4", "#e8ad51", "#9e9bd0", "#80b554"][i]}`}>
       <div class="attribute-name"><img src={attributeIcons[i]} alt="" /><span>{attributeNames[i]}</span></div><Tooltip>{attributeDescriptions[i]}</Tooltip>
       <strong class="attribute-value">{attributes[attr]}</strong>
-      <div class="attribute-actions"><button aria-label={`撤销${attributeNames[i]}属性`} disabled={busy} on:mousedown={(event) => { if (event.button === 1) { targetAttr = attr; revertHandle(); } }} on:click={() => { revertModal = true; targetAttr = attr; }}>−</button><button aria-label={`增加${attributeNames[i]}属性`} disabled={busy} on:mousedown={(event) => { if (event.button === 1) { targetAttr = attr; attrHandle(); } }} on:click={() => { addModal = true; targetAttr = attr; }}>＋</button></div>
+      <div class="attribute-actions">
+        <button aria-label={`撤销${attributeNames[i]}属性`} disabled={busy || !attributes.buycnt || attributes[attr] <= 0}
+          on:mousedown={(event) => { if (event.button === 1) { targetAttr = attr; revertHandle(); } }}
+          on:click={() => { revertModal = true; targetAttr = attr; }}>−</button>
+        <button aria-label={`增加${attributeNames[i]}属性`} disabled={busy || attributes[attr] >= attrLimit}
+          on:mousedown={(event) => { if (event.button === 1) { targetAttr = attr; attrHandle(); } }}
+          on:click={() => { addModal = true; targetAttr = attr; }}>＋</button>
+      </div>
     </div>{/each}</div>
   </section>
 
-  <section class="outfit-section game-card"><div class="section-title"><UiIcon name="dress" size={18} /><h2>今日衣装</h2><span>选择你喜欢的样子</span></div>
+  <section class="outfit-section game-card"><div class="section-title"><UiIcon name="dress" size={18} /><h2>衣装</h2></div>
     <div class="outfit-grid">{#each clothesList as outfit, i}<button class="outfit-choice" class:selected={clothes.current === i} disabled={busy || !clothes.unlock[i]} aria-pressed={clothes.current === i} on:click={() => changeClothes(i)}><img src={clothesImages[i]} alt="" /><span><strong>{outfit.name}</strong><small>{!clothes.unlock[i] ? "尚未解锁" : clothes.current === i ? "正在穿着" : "点击换装"}</small></span>{#if clothes.current === i}<UiIcon name="check" size={15} />{/if}</button>{#if !clothes.unlock[i]}<Tooltip>目前还未解锁，请提升属性完成任务解锁</Tooltip>{/if}{/each}</div>
   </section>
-  <div class="profile-tip"><UiIcon name="spark" size={18} /><p><strong>陪伴小贴士</strong>{tooltips[cur_tip]}</p></div>
+  <div class="profile-tip"><UiIcon name="spark" size={18} /><p>{tooltips[cur_tip]}</p></div>
 </div>
 
-<Modal title="属性加点" bind:open={addModal} size="xs" autoclose><p class="mb-5 text-sm leading-relaxed text-gray-500">此次操作需要消耗 {buycost} EXP，后续撤销仅会返还一半，确认加点吗？</p><div class="setting-actions"><Button disabled={busy || currentExp < buycost || attributes[targetAttr] >= 100 + 10 * starcnt} on:click={attrHandle}>确认</Button><Button color="alternative">取消</Button></div></Modal>
-<Modal title="属性撤销" bind:open={revertModal} size="xs" autoclose><p class="mb-5 text-sm leading-relaxed text-gray-500">此次操作会返还 {revertgain} EXP，确认撤销吗？</p><div class="setting-actions"><Button disabled={busy} on:click={revertHandle}>确认</Button><Button color="alternative">取消</Button></div></Modal>
+<Modal title="属性加点" bind:open={addModal} size="xs" autoclose><p class="mb-5 text-sm leading-relaxed text-gray-500">此次操作需要消耗 {buycost} EXP，后续撤销仅会返还一半，确认加点吗？</p><div class="setting-actions"><Button disabled={busy || currentExp < buycost || attributes[targetAttr] >= attrLimit} on:click={attrHandle}>确认</Button><Button color="alternative">取消</Button></div></Modal>
+<Modal title="属性撤销" bind:open={revertModal} size="xs" autoclose><p class="mb-5 text-sm leading-relaxed text-gray-500">此次操作会返还 {revertgain} EXP，确认撤销吗？</p><div class="setting-actions"><Button disabled={busy || !attributes.buycnt || attributes[targetAttr] <= 0} on:click={revertHandle}>确认</Button><Button color="alternative">取消</Button></div></Modal>
 <Modal title="星级提升" bind:open={starModal} size="xs" autoclose><p class="mb-5 text-sm leading-relaxed text-gray-500">此次操作会消耗所有属性各 53 点换取一颗星，要换取吗？</p><div class="setting-actions"><Button disabled={!starAvailable || busy} on:click={fetchStar}>确认</Button><Button color="alternative">取消</Button></div></Modal>
 
 <style>
   .profile-page { display: flex; flex-direction: column; gap: 22px; }
   .companion-card { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; }
-  .character-stage { position: relative; display: flex; align-items: center; justify-content: center; padding: 20px 20px 45px; min-height: 295px; background: radial-gradient(ellipse at 50% 50%, #fff 0 32%, transparent 32.3%), repeating-linear-gradient(135deg, #ffffff44 0 12px, transparent 12px 24px), linear-gradient(135deg, #e7f5d5, #f7f9e8); }
+  .character-stage { position: relative; display: flex; align-items: center; justify-content: center; padding: 20px 20px 45px; min-height: 295px; background: radial-gradient(circle, #fff 70px, transparent 71px), repeating-linear-gradient(135deg, #ffffff44 0 12px, transparent 12px 24px), linear-gradient(135deg, #e7f5d5, #f7f9e8); }
   .character-stage > img { height: 235px; width: auto; filter: drop-shadow(0 7px 2px #94b16222); z-index: 1; }
   .character-name { position: absolute; bottom: 16px; font-size: 16px; font-weight: 900; color: var(--ink); }
   .character-name small { font-size: 10px; margin-left: 8px; color: #9aab81; letter-spacing: 2px; }
@@ -190,7 +193,6 @@
   .spark-one { top: 25px; left: 20%; font-size: 26px; }
   .spark-two { bottom: 70px; right: 14%; font-size: 30px; }
   .growth-summary { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 22px 18px; }
-  .growth-eyebrow { font-size: 11px; font-weight: 800; color: #9da488; margin-bottom: 13px; }
   .exp-ring { width: 132px; height: 132px; --progress-trackcolor: #edf2e4; --progress-trackwidth: 7px; --progress-width: 7px; --progress-color: #94cf43; }
   .exp-value { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   .exp-value strong { font-size: 24px; color: var(--ink); font-weight: 900; font-variant-numeric: tabular-nums; }
@@ -212,7 +214,8 @@
   .attribute-value { display: block; padding: 12px 0 8px; font-size: 24px; font-weight: 900; font-variant-numeric: tabular-nums; }
   .attribute-actions { display: flex; gap: 6px; justify-content: center; padding: 0 8px 10px; }
   .attribute-actions button { flex: 1; max-width: 35px; border: 1px solid #e5e7da; border-radius: 5px; background: linear-gradient(#fff, #f5f6ed); color: #849b65; font-weight: 800; font-size: 14px; box-shadow: 0 2px 0 #e6e8db; }
-  .attribute-actions button:hover { background: #edf6df; }
+  .attribute-actions button:hover:not(:disabled) { background: #edf6df; }
+  .attribute-actions button:disabled { opacity: .45; cursor: not-allowed; }
   .outfit-section { padding: 17px; }
   .outfit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .outfit-choice { display: flex; align-items: center; position: relative; text-align: left; gap: 10px; border: 1px solid #e7e8db; border-radius: 10px; background: #fafbf5; padding: 9px; }
@@ -225,6 +228,5 @@
   .profile-tip { display: flex; align-items: center; gap: 10px; padding: 14px 17px; border: 1px dashed #cddcba; border-radius: 10px; background: #f9fcf2; color: #9aaf77; }
   .profile-tip :global(svg) { flex-shrink: 0; }
   .profile-tip p { font-size: 11px; line-height: 1.9; color: var(--muted); }
-  .profile-tip strong { margin-right: 9px; color: #839964; }
   @media (max-width: 460px) { .attribute-grid { gap: 5px; } .attribute-name { font-size: 11px; gap: 2px; } .attribute-name img { width: 12px; } .attribute-value { font-size: 20px; } .attribute-actions { padding: 0 5px 9px; gap: 4px; } .character-stage { padding: 15px 10px 40px; min-height: 265px; } .character-stage > img { height: 200px; } .growth-summary { padding: 18px 8px; } .exp-ring { width: 112px; height: 112px; } .exp-value strong { font-size: 20px; } .outfit-grid { gap: 6px; } .outfit-choice { flex-direction: column; text-align: center; gap: 5px; padding: 10px 4px; } .outfit-section { padding: 14px; } }
 </style>

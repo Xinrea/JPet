@@ -58,8 +58,11 @@ cmake -S . -B build/macos-arm64 -G Ninja \
   -DVCPKG_INSTALLED_DIR="$PWD/build/vcpkg_installed" \
   -DVCPKG_MANIFEST_INSTALL=OFF
 cmake --build build/macos-arm64 --parallel
+codesign --force --deep --sign - build/macos-arm64/bin/JPet/JPet.app
 open build/macos-arm64/bin/JPet/JPet.app
 ```
+
+验证麦克风授权时，先退出已运行的 JPet，再用上面最后两条命令为本地构建做 ad-hoc 签名并启动整个 App，避免权限归到直接运行可执行文件的终端。重新编译后可能需要重新授权。
 
 ## Windows 构建
 

@@ -1,36 +1,49 @@
-import { writable } from 'svelte/store';
 import { reportFrontend, reportFrontendError } from './logger.js';
 
 function createSSE(url) {
-  const { subscribe, update } = writable(null);
+  // Events are not state: mounting a page must not replay the last notification.
+  const listeners = new Set();
+  const emit = data => listeners.forEach(listener => listener({ data }));
+  let eventSource;
+  let retry;
+  let interrupted = false;
 
-  const eventSource = new EventSource(url);
+  function connect() {
+    eventSource = new EventSource(url);
+    eventSource.onopen = () => {
+      reportFrontend("info", "[SSE] connection opened", { url });
+      // Each connection starts at the latest event, so fetch missed state.
+      if (interrupted) emit("RESYNC");
+      interrupted = false;
+    };
+    eventSource.onmessage = event => emit(event.data);
+    eventSource.onerror = error => {
+      const { readyState } = eventSource;
+      if (!interrupted) reportFrontendError("[SSE] connection error", { url, readyState, error });
+      interrupted = true;
+      // CONNECTING retries automatically. CLOSED (e.g. HTTP 503) does not.
+      if (readyState === EventSource.CLOSED && !document.hidden) retry = setTimeout(connect, 5000);
+    };
+  }
 
-  eventSource.onopen = () => {
-    reportFrontend("info", "[SSE] connection opened", {
-      url,
-      readyState: eventSource.readyState,
-    });
-  };
-
-  eventSource.onmessage = event => {
-    update(() => ({data: event.data, ts: Date.now()}));
-  };
-
-  eventSource.onerror = error => {
-    reportFrontendError("[SSE] connection error", {
-      url,
-      readyState: eventSource.readyState,
-      error,
-    });
-    eventSource.close();
-  };
-
+  function onVisibilityChange() {
+    clearTimeout(retry);
+    if (document.hidden) return;
+    if (eventSource.readyState === EventSource.CLOSED) connect();
+    emit("RESYNC");
+  }
+  connect();
+  document.addEventListener("visibilitychange", onVisibilityChange);
   return {
-    subscribe,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     close: () => {
+      clearTimeout(retry);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       eventSource.close();
-      update(() => null);
+      listeners.clear();
     }
   };
 }
