@@ -16,6 +16,7 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -105,6 +106,8 @@
 
 namespace Voice {
 namespace {
+std::atomic<bool> panelMicRequestPending{false};
+
 NSString* Text(const std::string& value) {
   return [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding];
 }
@@ -324,7 +327,9 @@ class MacPlatform final : public Platform {
           else state->queue->Push(Event::Type::Error, "请在系统设置 → 隐私与安全性 → 麦克风中允许 JPet");
         });
       }];
-    } else state_->queue->Push(Event::Type::Error, "请在系统设置 → 隐私与安全性 → 麦克风中允许 JPet");
+    } else state_->queue->Push(Event::Type::Error, permission == AVAuthorizationStatusRestricted
+        ? "麦克风访问受系统限制，请检查屏幕使用时间或联系管理员"
+        : "请在系统设置 → 隐私与安全性 → 麦克风中允许 JPet");
   }
 
   void StopCapture() override {
@@ -525,6 +530,28 @@ bool LoadSecret(NSMutableDictionary* query, std::string& key) {
 }  // namespace
 
 std::unique_ptr<Platform> MakePlatform() { return std::make_unique<MacPlatform>(); }
+
+const char* MicrophonePermission() {
+  @autoreleasepool {
+    switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
+      case AVAuthorizationStatusAuthorized: return "authorized";
+      case AVAuthorizationStatusDenied: return "denied";
+      case AVAuthorizationStatusNotDetermined: return panelMicRequestPending ? "requesting" : "not_determined";
+      default: return "restricted";
+    }
+  }
+}
+
+void RequestMicrophonePermission() {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (panelMicRequestPending ||
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusNotDetermined) return;
+    panelMicRequestPending = true;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL) {
+      panelMicRequestPending = false;
+    }];
+  });
+}
 
 AudioDevices ListAudioDevices() {
   AudioDevices devices;

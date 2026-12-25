@@ -1,4 +1,5 @@
 #include "AudioSettings.hpp"
+#include "DisplayScale.hpp"
 #include "VoiceTools.hpp"
 #include "VoiceBilibili.hpp"
 #include "VoiceSettingsQueue.hpp"
@@ -17,6 +18,9 @@ Voice::ToolCall Call(const char* name, json args) { return {"c1", name, args.dum
 
 int main() {
   try {
+    Check(DisplayScale::FromConfig(0) == 1 && DisplayScale::FromConfig(-1) == 1 &&
+          DisplayScale::FromConfig(4) == 1 && DisplayScale::FromConfig(1.25f) == 1.25f,
+          "invalid saved scales recover to a usable window size");
     const auto definitions = Voice::ToolDefinitions();
     Check(definitions.size() == 15, "focused queries and action tools registered within relay limit");
     for (const auto& definition : definitions) Check(definition["type"] == "function" &&
@@ -55,7 +59,8 @@ int main() {
       json{{"action", "update"}, {"section", "audio"}, {"settings", {{"volume", 0}, {"mute", true}, {"idle_audio", false}, {"touch_audio", false}}}},
       json{{"action", "update"}, {"section", "audio"}, {"settings", {{"touch_volume", 0}, {"idle_volume", 100}}}},
       json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 1.25}, {"green", true}, {"limit", true}}}},
-      json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 0}}}},
+      json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 0.1}}}},
+      json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 3}}}},
       json{{"action", "update"}, {"section", "interaction"}, {"settings", {{"track", false}, {"dropfile", false}}}},
       json{{"action", "update"}, {"section", "notifications"}, {"settings", {{"dynamic", false}, {"live", true}, {"update", false}}}},
       json{{"action", "update"}, {"section", "appearance"}, {"settings", {{"long_hair", true}, {"glasses", true}, {"mouth", 6}}}},
@@ -107,6 +112,8 @@ int main() {
       json{{"action", "update"}, {"section", "audio"}, {"settings", {{"volume", 20}, {"provider", "jpet"}}}},
       json{{"action", "update"}, {"section", "audio"}, {"settings", {{"volume", 20}, {"scale", 2}}}},
       json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 3.1}}}},
+      json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 0}}}},
+      json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", 0.09}}}},
       json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", -0.1}}}},
       json{{"action", "update"}, {"section", "display"}, {"settings", {{"scale", nullptr}}}},
       json{{"action", "update"}, {"section", "notifications"}, {"settings", {{"cookies", "secret"}}}},

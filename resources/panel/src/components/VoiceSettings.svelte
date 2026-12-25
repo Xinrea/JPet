@@ -1,5 +1,6 @@
 <script>
   import { onMount, onDestroy, createEventDispatcher } from "svelte";
+  import { visibleInterval } from "../visibleInterval.js";
   import { Input, Button, Select } from "flowbite-svelte";
   import SettingCard from "./SettingCard.svelte";
   import UiIcon from "./UiIcon.svelte";
@@ -62,9 +63,9 @@
     voiceShortcut = "";
     saveAudioSettings();
   }
-  // The system asks for Input Monitoring only once per app build; afterwards the user grants it here.
-  const openInputMonitoring = () => fetch("/api/openlink", { method: "POST",
-    body: JSON.stringify({ link: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent" }) }).catch(() => {});
+  const openPrivacySettings = pane => fetch("/api/openlink", { method: "POST",
+    body: JSON.stringify({ link: `x-apple.systempreferences:com.apple.preference.security?Privacy_${pane}` }) });
+  const openInputMonitoring = () => openPrivacySettings("ListenEvent").catch(() => {});
   // Microphone and speaker; "" is the system default. A saved device that is
   // not connected stays selectable, and the default is used until it returns.
   let inputDevice = "", outputDevice = "", savedInputDevice = "", savedOutputDevice = "";
@@ -109,7 +110,22 @@
   let chatModels = [], modelsLoading = false, modelsError = "", modelsRequest = 0;
   let chatSaving = false, chatError = "", chatMessage = "";
   let voiceLoading = true, voiceError = "";
-  let voiceStatus = null, voiceTimer = null, voiceDisposed = false, voiceRefreshing = false;
+  let voiceStatus = null, voiceDisposed = false, voiceRefreshing = false;
+  $: micPermission = voiceStatus?.microphone_permission;
+  let micBusy = false;
+  async function setupMicrophone() {
+    micBusy = true; audioError = "";
+    try {
+      const response = micPermission === "denied" ? await openPrivacySettings("Microphone")
+        : await fetch("/api/voice/microphone-permission", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+      if (!response.ok) throw new Error();
+      await refreshVoiceStatus();
+    } catch (_) {
+      audioError = "无法打开麦克风权限设置，请重试。";
+    } finally { micBusy = false; }
+  }
   // Local speech recognition (SenseVoice) and synthesis (Qwen3-TTS) models, downloaded on demand.
   let modelBusy = false, modelError = "";
   $: speechModel = voiceStatus?.speech_model;
@@ -145,12 +161,13 @@
     audioDevices = settings.audio_devices || audioDevices;
   }
   $: providerName = chatProviders.find(provider => provider.id === chatProvider)?.name || "";
-  $: chatHasKey = !!chatKeys[chatProvider];
+  $: endpointChanged = chatProvider === "thirdparty" && chatBaseUrl.trim() !== savedBaseUrl;
+  $: chatHasKey = !!chatKeys[chatProvider] && !endpointChanged;
   // OpenRouter lists models without a key; the others need a saved or typed one.
   // A function, so handlers see the values they just assigned.
-  const listable = (provider, baseUrl, apiKey, keys) => !!provider && (provider !== "thirdparty" || !!baseUrl.trim()) &&
-    (provider === "openrouter" || !!keys[provider] || !!apiKey.trim());
-  $: canListModels = listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys);
+  const listable = (provider, baseUrl, apiKey, keys, savedUrl) => !!provider && (provider !== "thirdparty" || !!baseUrl.trim()) &&
+    (provider === "openrouter" || !!apiKey.trim() || (!!keys[provider] && (provider !== "thirdparty" || baseUrl.trim() === savedUrl)));
+  $: canListModels = listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl);
   // Image input decides whether Joi can look at the desktop. The list says so
   // for DeepSeek and OpenRouter; otherwise the user ticks it.
   $: listedVision = chatModels.find(model => model.id === chatModel)?.vision;
@@ -165,7 +182,7 @@
   $: modelItems = [...(chatModel && !chatModels.some(model => model.id === chatModel) ? [{ value: chatModel, name: `${chatModel}（当前）` }] : []),
     ...chatModels.map(model => ({ value: model.id, name: model.name === model.id ? model.id : `${model.name} · ${model.id}` }))];
   async function loadModels() {
-    if (!listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys)) return;
+    if (!listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl)) return;
     const request = ++modelsRequest;
     modelsLoading = true; modelsError = "";
     const payload = { provider: chatProvider };
@@ -199,8 +216,8 @@
   function changeBaseUrl() {
     ++modelsRequest;
     chatModels = []; modelsError = ""; modelsLoading = false;
+    chatModel = ""; chatVision = false; chatApiKey = ""; chatMessage = ""; chatError = "";
     chatContextWindow = 32768;
-    loadModels();
   }
   function applyChatSettings(settings) {
     chatProviders = settings.chat_providers || chatProviders;
@@ -241,8 +258,32 @@
     if (!response.ok) throw new Error(settings.error || "保存设置失败");
     return settings;
   }
-  async function saveChatSettings(clearKey = false) {
+  async function removeChatKey() {
+    if (chatSaving || !savedProvider || chatProvider !== savedProvider) return;
+    chatSaving = true; chatError = ""; chatMessage = "";
+    ++modelsRequest;
+    modelsLoading = false;
+    try {
+      // Removing a credential must not commit or discard pending model edits.
+      const settings = await postSettings({ clear_chat_api_key: true });
+      if (voiceDisposed) return;
+      chatKeys = settings.chat_keys;
+      chatApiKey = ""; chatModels = []; modelsError = "";
+      if (settings.error) chatError = settings.error;
+      else chatMessage = `${providerName} 的 API Key 已移除`;
+      await refreshVoiceStatus();
+    } catch (error) {
+      if (!voiceDisposed) chatError = error.message;
+    } finally {
+      if (!voiceDisposed) chatSaving = false;
+    }
+  }
+  async function saveChatSettings() {
     chatError = ""; chatMessage = "";
+    if (endpointChanged && !chatApiKey.trim()) {
+      chatError = "修改第三方接口地址后，请重新填写 API Key";
+      return;
+    }
     const contextWindow = Number(chatContextWindow);
     if (!Number.isInteger(contextWindow) || contextWindow < 4096 || contextWindow > 10000000) {
       chatError = "上下文窗口需为 4096 至 10000000 之间的整数（token）";
@@ -251,8 +292,7 @@
     chatSaving = true;
     const payload = { chat_provider: chatProvider, chat_model: chatModel.trim(), chat_base_url: chatBaseUrl.trim(),
       chat_vision: chatVision, chat_context_window: contextWindow };
-    if (clearKey) payload.clear_chat_api_key = true;
-    else if (chatApiKey.trim()) payload.chat_api_key = chatApiKey.trim();
+    if (chatApiKey.trim()) payload.chat_api_key = chatApiKey.trim();
     try {
       const settings = await postSettings(payload);
       if (voiceDisposed) return;
@@ -260,9 +300,8 @@
       applyChatSettings(settings);
       chatApiKey = "";
       if (settings.error) chatError = settings.error;
-      else chatMessage = clearKey ? `${providerName} 的 API Key 已移除` : "大模型设置已保存";
-      if (clearKey) chatModels = [];
-      else if (typedKey && !chatModels.length) loadModels();
+      else chatMessage = "大模型设置已保存";
+      if (typedKey && !chatModels.length) loadModels();
       await refreshVoiceStatus();
     } catch (error) {
       if (!voiceDisposed) chatError = error.message;
@@ -287,27 +326,37 @@
     }
   }
 
-  onMount(() => {
-    loadVoiceSettings();
-    voiceTimer = setInterval(refreshVoiceStatus, 800);
-  });
+  onMount(() => { loadVoiceSettings(); });
+  visibleInterval(refreshVoiceStatus, 800, false);
   onDestroy(() => {
     voiceDisposed = true;
-    clearInterval(voiceTimer);
     cancelRecording();
   });
 </script>
 
 <div class="voice-settings">
     <SettingCard title="语音对话" description="快捷键、声音设备与本机语音模型" icon="mic">
-      <div class="voice-shortcut"><UiIcon name="mic" size={23} /><div><strong>和轴伊聊一聊</strong>
+      <div class="voice-shortcut"><UiIcon name="mic" size={23} /><div><strong>语音快捷键</strong>
         <p><select class="mode-select" aria-label="快捷键使用方式" bind:value={voiceInputMode} on:change={saveAudioSettings} disabled={voiceLoading || audioSaving}>{#each voiceInputModes as mode}<option value={mode.value}>{mode.name}</option>{/each}</select>
           <button type="button" class="shortcut-button" class:recording aria-label="录制语音对话快捷键" title="点击后按下新的快捷键" on:click={startRecording} disabled={voiceLoading || audioSaving}>{recording ? "请按下快捷键…" : shortcutName || "…"}</button>
           {#if voiceInputMode === "hold"}打断回复并录音，松开后停止录音、播放回复。{:else}开启或关闭麦克风；开启后可连续对话，说话时可打断回复。{/if}</p>
         <p class="shortcut-help">{#if recording}按下单个键或组合键，松开即保存；Esc 取消。{:else}点击快捷键可重新录制，建议使用右侧修饰键或组合键以免误触。{#if !shortcutDefault}<button type="button" class="link-button" on:click={restoreDefaultShortcut} disabled={voiceLoading || audioSaving}>恢复默认</button>{/if}{/if}</p>
         {#if voiceStatus?.shortcut_readable === false}<p class="feedback error" role="alert">当前快捷键包含修饰键以外的按键，需要在「系统设置 → 隐私与安全性 → 输入监控」中允许 JPet 并重新打开 JPet（JPet 更新后可能需要先移除旧条目再添加）；也可以改用只含 Control、Option、Command、Shift 的快捷键。<button type="button" class="link-button" on:click={openInputMonitoring}>打开输入监控设置</button></p>{/if}</div></div>
+      {#if micPermission && micPermission !== "authorized"}
+        <p class="feedback" role="status">
+          {#if micPermission === "not_determined"}
+            <button type="button" class="link-button" on:click={setupMicrophone} disabled={micBusy}>申请麦克风权限</button>，在系统提示中点「允许」。授权不会开始录音。
+          {:else if micPermission === "requesting"}
+            请在 macOS 弹窗中确认是否允许 JPet 使用麦克风。
+          {:else if micPermission === "denied"}
+            <button type="button" class="link-button" on:click={setupMicrophone} disabled={micBusy}>打开麦克风设置</button>，在「隐私与安全性 → 麦克风」中打开 JPet 的开关。
+          {:else if micPermission === "restricted"}
+            麦克风访问受系统限制，请检查「屏幕使用时间」或联系管理员。
+          {/if}
+        </p>
+      {/if}
       <div class="device-row">
-        <div class="setting-field"><label for="voice-input-device">麦克风</label><Select id="voice-input-device" items={inputItems} bind:value={inputDevice} on:change={saveAudioSettings} placeholder="" disabled={voiceLoading || audioSaving} /></div>
+        <div class="setting-field"><label for="voice-input-device">麦克风{#if micPermission === "authorized"}<span role="status">已允许</span>{/if}</label><Select id="voice-input-device" items={inputItems} bind:value={inputDevice} on:change={saveAudioSettings} placeholder="" disabled={voiceLoading || audioSaving} /></div>
         <div class="setting-field"><label for="voice-output-device">扬声器</label><Select id="voice-output-device" items={outputItems} bind:value={outputDevice} on:change={saveAudioSettings} placeholder="" disabled={voiceLoading || audioSaving} /></div>
       </div>
       <p class="setting-help">轴伊的回复从所选扬声器播放。插拔设备后可<button type="button" class="link-button" on:click={refreshDevices} disabled={devicesRefreshing}>{devicesRefreshing ? "刷新中…" : "刷新设备列表"}</button>；所选设备未连接时暂用系统默认。</p>
@@ -328,10 +377,11 @@
         {#if modelError}<p class="feedback error" role="alert">{modelError}</p>{/if}
       </div>
     </SettingCard>
-    <SettingCard title="大模型" description="轴伊用来思考和回复的模型服务" icon="settings">
+    <SettingCard title="大模型" icon="settings">
       <div class="setting-field"><label for="chat-provider">服务</label><Select id="chat-provider" items={chatProviders.map(provider => ({ value: provider.id, name: provider.name }))} bind:value={chatProvider} on:change={changeProvider} placeholder="请选择大模型服务" disabled={voiceLoading || chatSaving} /></div>
       {#if chatProvider === "thirdparty"}
-      <div class="setting-field"><label for="chat-base-url">接口地址</label><Input id="chat-base-url" bind:value={chatBaseUrl} on:change={changeBaseUrl} placeholder="OpenAI 兼容的 Base URL，如 https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength={512} disabled={voiceLoading || chatSaving} /></div>
+      <div class="setting-field"><label for="chat-base-url">接口地址</label><Input id="chat-base-url" bind:value={chatBaseUrl} on:input={changeBaseUrl} on:change={loadModels} placeholder="OpenAI 兼容的 Base URL，如 https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength={512} disabled={voiceLoading || chatSaving} /></div>
+      {#if endpointChanged && chatKeys.thirdparty}<p class="setting-help">接口地址已更改，请重新填写 API Key。</p>{/if}
       {/if}
       {#if chatProvider}
       <div class="setting-field"><label for="chat-api-key">{providerName} API Key<span>{chatHasKey ? "已保存" : "待设置"}</span></label><Input id="chat-api-key" type="password" bind:value={chatApiKey} on:change={loadModels} placeholder={chatHasKey ? "已保存；输入新 Key 可替换" : "sk-…"} autocomplete="off" spellcheck="false" maxlength={512} disabled={voiceLoading || chatSaving} /></div>
@@ -362,7 +412,7 @@
       {:else if chatProvider}
       <p class="setting-help">网页搜索使用免 Key 的 DuckDuckGo，网页读取由本机提取基础文本；不支持登录或需要 JavaScript 的页面。</p>
       {/if}
-      <div class="setting-actions"><Button size="sm" on:click={() => saveChatSettings()} disabled={voiceLoading || chatSaving || !chatProvider}>{chatSaving ? "保存中…" : "保存大模型设置"}</Button>{#if chatProvider && chatHasKey && chatProvider === savedProvider}<Button size="sm" color="alternative" on:click={() => saveChatSettings(true)} disabled={voiceLoading || chatSaving}>移除 Key</Button>{/if}</div>
+      <div class="setting-actions"><Button size="sm" on:click={saveChatSettings} disabled={voiceLoading || chatSaving || !chatProvider}>{chatSaving ? "保存中…" : "保存大模型设置"}</Button>{#if chatProvider && chatHasKey && chatProvider === savedProvider}<Button size="sm" color="alternative" on:click={removeChatKey} disabled={voiceLoading || chatSaving}>移除 Key</Button>{/if}</div>
       {#if voiceError || chatError}<p class="feedback error" role="alert">{chatError || voiceError}</p>{/if}
       {#if chatMessage}<p class="feedback success" role="status">{chatMessage}</p>{/if}
     </SettingCard>

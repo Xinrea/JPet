@@ -3,6 +3,7 @@
   export let title;
   export let description = "";
   export let icon = "settings";
+  export let disabled = false;
 </script>
 
 <section class="setting-card game-card">
@@ -11,5 +12,5 @@
     <div><h2>{title}</h2>{#if description}<p>{description}</p>{/if}</div>
     <span class="heading-stripes" aria-hidden="true"></span>
   </div>
-  <div class="setting-card-body"><slot /></div>
+  <fieldset class="setting-card-body min-w-0" {disabled} aria-label={title}><slot /></fieldset>
 </section>

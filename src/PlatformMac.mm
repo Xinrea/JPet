@@ -40,7 +40,7 @@ void OnMainSync(dispatch_block_t block) {
   if ([action isEqualToString:@"TASK_COMPLETE"] || [action isEqualToString:@"SOFTWARE_UPDATE"]) {
     dispatch_async(dispatch_get_main_queue(), ^{
       LAppDelegate::GetInstance()->ForceShowPanel();
-      PanelServer::GetInstance()->Notify(action.UTF8String);
+      PanelServer::GetInstance()->Notify([action isEqualToString:@"TASK_COMPLETE"] ? "OPEN_TASKS" : action.UTF8String);
     });
   } else if (action.length) {
     Platform::Open(action.UTF8String);

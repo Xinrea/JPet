@@ -1,5 +1,6 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { createEventDispatcher } from "svelte";
+  import { visibleInterval } from "../visibleInterval.js";
   import { Tooltip, Button, Modal } from "flowbite-svelte";
   import speedIcon from "../assets/at-sp.png";
   import enduranceIcon from "../assets/at-end.png";
@@ -72,23 +73,12 @@
   let busy = false;
 
   $: currentExp = attributes.exp;
-  let timeToNextPoint = 60;
-  let receivedAt = 0;
-  // Consecutive minute updates can carry the same fractional progress.
-  $: {
-    attributes;
-    expProgress;
-    receivedAt = performance.now();
-    timeToNextPoint = 60 - expProgress;
-  }
-  function updateTimeToNextPoint() {
-    const elapsed = (performance.now() - receivedAt) / 1000;
-    timeToNextPoint = Math.max(0, 60 - expProgress - elapsed);
-  }
-  onMount(() => {
-    const timer = setInterval(updateTimeToNextPoint, 100);
-    return () => clearInterval(timer);
-  });
+  const dispatch = createEventDispatcher();
+  // Use the snapshot time even when this tab was unmounted when it arrived.
+  export let receivedAt;
+  let now = performance.now();
+  $: timeToNextPoint = Math.max(0, 60 - expProgress - Math.max(0, now - receivedAt) / 1000);
+  visibleInterval(() => now = performance.now(), 100);
   async function gameAction(url, method = "POST") {
     if (busy) return;
     busy = true; error = "";
@@ -96,6 +86,7 @@
       const response = await fetch(url, { method });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "操作失败，请重试");
+      dispatch("refresh");
     } catch (failure) { error = failure.message; }
     finally { busy = false; }
   }
@@ -143,10 +134,9 @@
     "鼠标中键点击加点可以跳过确认",
   ];
   let cur_tip = 0;
-  const tipTimer = setInterval(() => {
+  visibleInterval(() => {
     cur_tip = Math.floor(Math.random() * tooltips.length);
-  }, 10000);
-  onDestroy(() => clearInterval(tipTimer));
+  }, 10000, false);
 </script>
 
 <div class="profile-page">
@@ -158,7 +148,7 @@
       <img src={clothesImages[clothes.current]} alt="轴伊的当前衣装" />
       <span class="character-name">轴伊 <small>Joi</small></span>
     </div>
-    <div class="growth-summary"><span class="growth-eyebrow">一起积攒的成长</span>
+    <div class="growth-summary">
       <div class="exp-ring"><Progress max={60} value={60 - timeToNextPoint}><div class="exp-value"><strong class:large-exp={currentExp >= 1000000}>{currentExp.toLocaleString()}</strong><span>EXP</span></div></Progress></div>
       <p class="next-exp">下次获得 +{expdiff} EXP</p>
       <div class="stars-row"><span>当前星级</span><button class="star-button" aria-label={`当前 ${starcnt} 星，提升星级`} disabled={busy} on:click={() => starModal = true}>
@@ -172,7 +162,7 @@
         {/if}
         <span>＋</span>
       </button><Tooltip>星星提升经验获取量和属性上限、降低任务成功率，也可消耗星星解锁任务队列容量</Tooltip></div>
-      <div id="buff-ref" class="buff-row">{#each buffs as buff}<BuffIcon type={buff} />{:else}<span>期待下一次成长加成</span>{/each}</div>
+      <div id="buff-ref" class="buff-row">{#each buffs as buff}<BuffIcon type={buff} />{:else}<span>暂无加成</span>{/each}</div>
     </div>
   </section>
 
@@ -193,10 +183,10 @@
     </div>{/each}</div>
   </section>
 
-  <section class="outfit-section game-card"><div class="section-title"><UiIcon name="dress" size={18} /><h2>今日衣装</h2><span>选择你喜欢的样子</span></div>
+  <section class="outfit-section game-card"><div class="section-title"><UiIcon name="dress" size={18} /><h2>衣装</h2></div>
     <div class="outfit-grid">{#each clothesList as outfit, i}<button class="outfit-choice" class:selected={clothes.current === i} disabled={busy || !clothes.unlock[i]} aria-pressed={clothes.current === i} on:click={() => changeClothes(i)}><img src={clothesImages[i]} alt="" /><span><strong>{outfit.name}</strong><small>{!clothes.unlock[i] ? "尚未解锁" : clothes.current === i ? "正在穿着" : "点击换装"}</small></span>{#if clothes.current === i}<UiIcon name="check" size={15} />{/if}</button>{#if !clothes.unlock[i]}<Tooltip>目前还未解锁，请提升属性完成任务解锁</Tooltip>{/if}{/each}</div>
   </section>
-  <div class="profile-tip"><UiIcon name="spark" size={18} /><p><strong>陪伴小贴士</strong>{tooltips[cur_tip]}</p></div>
+  <div class="profile-tip"><UiIcon name="spark" size={18} /><p>{tooltips[cur_tip]}</p></div>
 </div>
 
 <Modal title={refund ? "属性撤销" : "属性加点"} bind:open={attributeModal} size="xs" autoclose>
@@ -214,7 +204,7 @@
   .profile-page { display: flex; flex-direction: column; gap: 22px; }
   .companion-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; }
   .character-stage { position: relative; display: flex; align-items: center; justify-content: center; padding: 20px 20px 45px; min-height: 295px; background: repeating-linear-gradient(135deg, #ffffff44 0 12px, transparent 12px 24px), linear-gradient(135deg, #e7f5d5, #f7f9e8); }
-  .character-stage::before { content: ""; position: absolute; width: min(86%, 206px); aspect-ratio: 1; border-radius: 50%; background: white; }
+  .character-stage::before { content: ""; position: absolute; width: 140px; height: 140px; border-radius: 50%; background: white; }
   .character-stage > img { height: 235px; width: auto; object-fit: contain; filter: drop-shadow(0 7px 2px #94b16222); z-index: 1; }
   .character-name { position: absolute; bottom: 16px; font-size: 16px; font-weight: 900; color: var(--ink); }
   .character-name small { font-size: 11px; margin-left: 8px; color: var(--green-ink); letter-spacing: 2px; }
@@ -222,7 +212,6 @@
   .spark-one { top: 25px; left: 20%; font-size: 26px; }
   .spark-two { bottom: 70px; right: 14%; font-size: 30px; }
   .growth-summary { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 22px 18px; }
-  .growth-eyebrow { font-size: 12px; font-weight: 800; color: var(--green-ink); margin-bottom: 13px; }
   .exp-ring { width: 132px; height: 132px; --progress-trackcolor: #edf2e4; --progress-trackwidth: 7px; --progress-width: 7px; --progress-color: #94cf43; }
   .exp-value { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   .exp-value strong { font-size: 23px; color: var(--ink); font-weight: 900; font-variant-numeric: tabular-nums; }
@@ -260,7 +249,6 @@
   .profile-tip { display: flex; align-items: center; gap: 10px; padding: 14px 17px; border: 1px dashed #cddcba; border-radius: 10px; background: #f9fcf2; color: #9aaf77; }
   .profile-tip :global(svg) { flex-shrink: 0; }
   .profile-tip p { font-size: 11px; line-height: 1.9; color: var(--muted); }
-  .profile-tip strong { margin-right: 9px; color: #839964; }
   @media (max-width: 460px) {
     .character-stage { padding: 15px 10px 40px; min-height: 265px; }
     .character-stage > img { height: 200px; }

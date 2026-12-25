@@ -55,19 +55,19 @@
     <details class="mt-3 text-sm"><summary>更新说明</summary><p class="release-notes">{updater.release_notes}</p></details>
   {/if}
   </section>
-<section class="guide-card game-card"><h2>关于<b>经验值</b></h2>
-  <p>每运行 1 分钟结算一次经验。智力越高，基础经验越多，最高每分钟 500 点。星级和其他加成会在此基础上叠加。</p>
+<section class="guide-card game-card"><h2>经验值</h2>
+  <p>每运行 1 分钟结算一次经验。智力和轴芯等级决定基础经验，范围为 1 至 500 点。计入星级和其他加成后可以超过 500 点。</p>
   </section>
-<section class="guide-card game-card"><h2>关于<b>速度</b></h2>
-  <p class="font-medium text-sm">速度会缩短任务完成所需的时间，进行中的任务不受速度变化的影响。</p>
+<section class="guide-card game-card"><h2>速度</h2>
+  <p class="font-medium text-sm">速度越高，任务耗时越短。已开始的任务不受影响。</p>
   </section>
-<section class="guide-card game-card queue-guide"><h2>关于<b>任务队列</b></h2>
+<section class="guide-card game-card queue-guide"><h2>任务队列</h2>
   <p class="font-medium text-sm">任务结束后自动结算并发放奖励，随后执行队列中的下一项。每个排队任务只执行一次，队列为空时停止。</p>
   <p class="font-medium text-sm">初始可排 2 个待执行任务，解锁第 3、4、5、6 个位置分别消耗 1、2、5、10 颗星星，解锁后永久保留。星星消耗后，成长加成按剩余星星计算。运行中的任务不占队列容量，队列可调整顺序、移除，并会在退出后保留。</p>
   <p class="font-medium text-sm">成功率为 0 的队首任务会等待属性提升，也可以将其他任务移到它前面。</p>
   </section>
-<section class="guide-card game-card"><h2>关于<b>毅力</b></h2>
-  <p class="font-medium text-sm">毅力会影响任务的成功率，当毅力为 0 的情况下，任务成功率最高为 70%；天有不测风云，任务成功率不会超过 95%。</p>
+<section class="guide-card game-card"><h2>毅力</h2>
+  <p class="font-medium text-sm">毅力为 0 时，任务成功率最高为 70%。提升毅力可提高成功率，上限为 95%。</p>
   </section>
 <section class="guide-card game-card"><h2>配置文件与游戏数据</h2>
   <p>本地配置、缓存和游戏进度都保存在用户数据目录。</p>

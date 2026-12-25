@@ -26,11 +26,14 @@
   let loadError = false;
   let saveError = "";
   let requestVersion = 0;
+  let refreshPending = false;
 
   async function updatePartStatus() {
+    if (document.hidden) return;
+    if (saving) { refreshPending = true; return; }
     const version = ++requestVersion;
     try {
-      const response = await fetch("/api/parts");
+      const response = await fetch("/api/parts", { cache: "no-store" });
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (version !== requestVersion) return;
@@ -63,6 +66,7 @@
       saveError = "装扮未能应用，请重试。";
     } finally {
       saving = false;
+      if (refreshPending) { refreshPending = false; updatePartStatus(); }
     }
   }
 
@@ -83,7 +87,7 @@
 
   updatePartStatus();
   const unsubscribe = sse.subscribe((event) => {
-    if (event?.data === "SETTINGS_UPDATE") updatePartStatus();
+    if (event.data === "SETTINGS_UPDATE" || event.data === "RESYNC") updatePartStatus();
   });
   onDestroy(unsubscribe);
 </script>

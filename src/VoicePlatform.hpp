@@ -54,6 +54,12 @@ struct AudioDevices {
 // device UIDs) stay the same across restarts. Callable from any thread.
 AudioDevices ListAudioDevices();
 
+#ifdef __APPLE__
+// Panel access is independent of capture. Reading the status never prompts.
+const char* MicrophonePermission();
+void RequestMicrophonePermission();
+#endif
+
 std::unique_ptr<Platform> MakePlatform();
 // Store secrets in the current user's Keychain / Windows Credential Manager.
 // The data directory identifies the profile, including isolated test profiles.

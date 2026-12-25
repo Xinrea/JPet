@@ -1,5 +1,6 @@
 #include "DataManager.hpp"
 
+#include "DisplayScale.hpp"
 #include "LAppDefine.hpp"
 #include "LAppPal.hpp"
 #include "PanelServer.hpp"
@@ -110,7 +111,7 @@ void DataManager::GetDisplay(float* scale, bool* green, bool* rateLimit) {
     return;
   }
   // get scale, green, rateLimit from data
-  *scale = GetConfig("display", "scale", 1.0f);
+  *scale = DisplayScale::FromConfig(GetConfig("display", "scale", 1.0f));
   *green = GetConfig("display", "green", false);
   *rateLimit = GetConfig("display", "rateLimit", false);
 }
@@ -245,6 +246,13 @@ bool DataManager::UpdateVoiceSettings(const nlohmann::json& payload, std::string
   }
   // A chat key belongs to the selected service.
   if (updateChatKey && chatProvider.empty()) { error = "请先选择大模型服务"; return false; }
+  // The third-party credential slot is shared by all custom endpoints. Never
+  // associate a saved key with a different URL just by editing the settings.
+  if (chatProvider == "thirdparty" && current["chat_keys"].at("thirdparty").get<bool>() &&
+      chatUrl != current.at("chat_base_url") && !updateChatKey) {
+    error = "修改第三方接口地址后，请重新填写 API Key";
+    return false;
+  }
   const auto profile = LAppPal::WStringToString(LAppDefine::documentPath);
   if (updateChatKey && !Voice::SaveChatApiKey(profile, chatProvider, chatKey, error)) return false;
   auto& table = VoiceTable();

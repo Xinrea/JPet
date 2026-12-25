@@ -3,6 +3,7 @@
 #include "BuffManager.hpp"
 #include "GameManager.hpp"
 #include "DataManager.hpp"
+#include "DisplayScale.hpp"
 #include "GameTask.hpp"
 #include "LAppDefine.hpp"
 #include "LAppPal.hpp"
@@ -361,8 +362,19 @@ void PanelServer::doServe() {
   });
   server->Get("/api/voice", [](const httplib::Request&, httplib::Response& res) {
     res.set_header("Cache-Control", "no-store");
-    res.set_content(VoiceChat::GetInstance()->Status().dump(), "application/json");
+    auto status = VoiceChat::GetInstance()->Status();
+#ifdef __APPLE__
+    status["microphone_permission"] = Voice::MicrophonePermission();
+#endif
+    res.set_content(status.dump(), "application/json");
   });
+#ifdef __APPLE__
+  server->Post("/api/voice/microphone-permission", [localRequest](const httplib::Request& req, httplib::Response& res) {
+    if (!localRequest(req, res, true)) return;
+    Voice::RequestMicrophonePermission();
+    res.set_content("{}", "application/json");
+  });
+#endif
   // The panel records a new voice shortcut: {active: bool}.
   server->Post("/api/voice/shortcut-recording", [localRequest](const httplib::Request& req, httplib::Response& res) {
     if (!localRequest(req, res, true)) return;
@@ -458,11 +470,19 @@ void PanelServer::doServe() {
                [](const httplib::Request &req, httplib::Response &res) {
                  LAppPal::PrintLog("POST /api/config/display");
                  try {
-                   auto json = nlohmann::json::parse(req.body);
-                   LAppDelegate::GetInstance()->SetGreen(json.at("green"));
-                   LAppDelegate::GetInstance()->SetLimit(json.at("limit"));
-                   LAppDelegate::GetInstance()->SetScale(json.at("scale"));
-                   res.status = LAppDelegate::GetInstance()->SaveSettings() ? 200 : 500;
+                   const auto json = nlohmann::json::parse(req.body);
+                   if (!json.at("scale").is_number() || !DisplayScale::Valid(json.at("scale").get<double>())) {
+                     res.status = 400;
+                     res.set_content(R"({"error":"角色缩放需在 0.1 到 3 倍之间"})", "application/json");
+                     return;
+                   }
+                   const bool green = json.at("green").get<bool>();
+                   const bool limit = json.at("limit").get<bool>();
+                   auto* app = LAppDelegate::GetInstance();
+                   app->SetGreen(green);
+                   app->SetLimit(limit);
+                   app->SetScale(json.at("scale"));
+                   res.status = app->SaveSettings() ? 200 : 500;
                  } catch (nlohmann::json::exception &e) {
                    LAppPal::PrintLog("json parse error: %s", e.what());
                    res.status = 400;
