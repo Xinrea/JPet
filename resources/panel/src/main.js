@@ -1,4 +1,5 @@
 import './app.css'
+import { mount } from 'svelte'
 import App from './App.svelte'
 import { reportFrontend, reportFrontendError } from './logger.js'
 
@@ -75,7 +76,7 @@ if (typeof window !== "undefined") {
   reportFrontend("info", "frontend runtime initialized", runtimeSnapshot())
 }
 
-const app = new App({
+const app = mount(App, {
   target: document.getElementById('app'),
 })
 

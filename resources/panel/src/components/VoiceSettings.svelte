@@ -75,14 +75,12 @@
   async function saveAudioSettings() {
     audioSaving = true; audioError = "";
     try {
-      const response = await fetch("/api/config/voice", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input_mode: voiceInputMode, shortcut: voiceShortcut, input_device: inputDevice, output_device: outputDevice }),
+      const settings = await postSettings({
+        input_mode: voiceInputMode, shortcut: voiceShortcut, input_device: inputDevice, output_device: outputDevice,
       });
-      const settings = await response.json();
-      if (!response.ok) throw new Error(settings.error || "保存失败");
       if (voiceDisposed) return;
       applyAudioSettings(settings);
+      audioError = settings.error || "";
       await refreshVoiceStatus();
     } catch (error) {
       if (voiceDisposed) return;
@@ -254,6 +252,9 @@
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const settings = await response.json();
+    // A disk error does not undo live settings. Use the server's normalized
+    // values as the baseline for the next edit while displaying the warning.
+    if (settings.applied) return { ...settings.applied, error: settings.error };
     if (!response.ok) throw new Error(settings.error || "保存设置失败");
     return settings;
   }
@@ -268,7 +269,8 @@
       if (voiceDisposed) return;
       chatKeys = settings.chat_keys;
       chatApiKey = ""; chatModels = []; modelsError = "";
-      chatMessage = `${providerName} 的 API Key 已移除`;
+      if (settings.error) chatError = settings.error;
+      else chatMessage = `${providerName} 的 API Key 已移除`;
       await refreshVoiceStatus();
     } catch (error) {
       if (!voiceDisposed) chatError = error.message;
@@ -297,7 +299,8 @@
       const typedKey = !!payload.chat_api_key;
       applyChatSettings(settings);
       chatApiKey = "";
-      chatMessage = "大模型设置已保存";
+      if (settings.error) chatError = settings.error;
+      else chatMessage = "大模型设置已保存";
       if (typedKey && !chatModels.length) loadModels();
       await refreshVoiceStatus();
     } catch (error) {
@@ -333,7 +336,7 @@
 
 <div class="voice-settings">
     <SettingCard title="语音对话" description="快捷键、声音设备与本机语音模型" icon="mic">
-    <div class="voice-shortcut"><UiIcon name="mic" size={23} /><div><strong>语音快捷键</strong>
+      <div class="voice-shortcut"><UiIcon name="mic" size={23} /><div><strong>语音快捷键</strong>
         <p><select class="mode-select" aria-label="快捷键使用方式" bind:value={voiceInputMode} on:change={saveAudioSettings} disabled={voiceLoading || audioSaving}>{#each voiceInputModes as mode}<option value={mode.value}>{mode.name}</option>{/each}</select>
           <button type="button" class="shortcut-button" class:recording aria-label="录制语音对话快捷键" title="点击后按下新的快捷键" on:click={startRecording} disabled={voiceLoading || audioSaving}>{recording ? "请按下快捷键…" : shortcutName || "…"}</button>
           {#if voiceInputMode === "hold"}打断回复并录音，松开后停止录音、播放回复。{:else}开启或关闭麦克风；开启后可连续对话，说话时可打断回复。{/if}</p>

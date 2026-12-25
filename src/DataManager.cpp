@@ -10,6 +10,7 @@
 #include "VoiceShortcut.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 bool DataManager::init() {
@@ -35,6 +36,7 @@ bool DataManager::init() {
     }
   }
 
+  NormalizeConfig();
   const std::wstring oldDataPath = LAppDefine::documentPath + L"/jpet.dat";
   // initialize game data
   gameData = std::make_shared<GameData>(oldDataPath);
@@ -273,7 +275,6 @@ bool DataManager::UpdateVoiceSettings(const nlohmann::json& payload, std::string
   for (const auto& provider : Voice::ChatProviders())
     table.insert_or_assign(std::string("chat_key_") + provider.id, current["chat_keys"].value(provider.id, false));
   if (updateChatKey) table.insert_or_assign("chat_key_" + chatProvider, !chatKey.empty());
-  Save();
   return true;
 }
 
@@ -336,22 +337,27 @@ void DataManager::IsTracking(bool enable) {
   other->insert_or_assign("track", enable);
 }
 
-void DataManager::initNotifySection() {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("notify")) {
-    data.insert("notify", toml::table{});
-    auto notifyTable = data.at("notify").as_table();
-    notifyTable->insert("followList", toml::array{});
-    notifyTable->insert("dynamic", true);
-    notifyTable->insert("live", true);
-    notifyTable->insert("update", true);
+// Valid TOML can still have the wrong shape. Repair only known sections,
+// before exposing the settings to the render, panel and voice threads.
+void DataManager::NormalizeConfig() {
+  for (const char* section : {"window", "display", "audio", "other", "voice", "notify"}) {
+    if (data.contains(section) && !data[section].is_table()) data.erase(section);
+  }
+  data.insert("notify", toml::table{});
+  auto& notify = *data["notify"].as_table();
+  notify.insert("dynamic", true);
+  notify.insert("live", true);
+  notify.insert("update", true);
+  if (!notify["followList"].is_array()) notify.insert_or_assign("followList", toml::array{});
+  auto& list = *notify["followList"].as_array();
+  for (auto it = list.begin(); it != list.end();) {
+    if (it->is_string()) ++it;
+    else it = list.erase(it);
   }
 }
 
 void DataManager::GetNotify(bool *dynamic, bool *live, bool *update) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  initNotifySection();
-  // get followList, dynamic, live, update from data
   *dynamic = GetConfig("notify", "dynamic", true);
   *live = GetConfig("notify", "live", true);
   *update = GetConfig("notify", "update", true);
@@ -359,8 +365,6 @@ void DataManager::GetNotify(bool *dynamic, bool *live, bool *update) {
 
 void DataManager::UpdateNotify(bool dynamic, bool live, bool update) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  // update followList, dynamic, live, update in data
-  initNotifySection();
   auto notifyTable = data.at("notify").as_table();
   notifyTable->insert_or_assign("dynamic", dynamic);
   notifyTable->insert_or_assign("live", live);
@@ -370,7 +374,6 @@ void DataManager::UpdateNotify(bool dynamic, bool live, bool update) {
 std::vector<std::string> DataManager::GetFollowList() {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
   std::vector<std::string> ret;
-  initNotifySection();
   auto notifyTable = data.at("notify").as_table();
   auto& followListArray = *notifyTable->get_as<toml::array>("followList");
   for (const auto& follow : followListArray) {
@@ -406,16 +409,31 @@ void DataManager::RemoveFollow(const std::string& uid) {
   }
 }
 
-void DataManager::Save() {
+bool DataManager::Save() {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  const std::filesystem::path configPath = std::filesystem::path(LAppDefine::documentPath) / "jpet.toml";
-  std::ofstream file(configPath);
-  if (!file.is_open()) {
-    LAppPal::PrintLog("Failed to open config file for writing");
-    return;
+  namespace fs = std::filesystem;
+  const auto directory = fs::path(LAppDefine::documentPath);
+  // Never truncate the last readable config. Keep the temporary file on the
+  // same filesystem so rename replaces the old file in a single operation.
+  const auto temporary = directory /
+      ("jpet.toml." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp");
+  try {
+    std::ofstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.open(temporary);
+#ifdef __APPLE__
+    fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write);
+#endif
+    file << data;
+    file.close();  // A buffered write can fail here, e.g. when the disk is full.
+    fs::rename(temporary, directory / "jpet.toml");
+    return true;
+  } catch (const std::exception&) {
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    LAppPal::PrintLog(LogLevel::Error, "Failed to save jpet.toml; keeping the previous file");
+    return false;
   }
-  file << data;
-  file.close();
 }
 
 int DataManager::GetWithDefault(const std::string& key, int default_value) {

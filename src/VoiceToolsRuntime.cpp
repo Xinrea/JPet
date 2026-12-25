@@ -89,6 +89,7 @@ json ApplySettings(const json& request) {
   const auto action = request.at("action").get<std::string>();
   if (action == "get") return {{"ok", true}, {"settings", ReadSettings(request.at("section"))}};
   std::string section;
+  bool saved = true;
   if (action == "update") {
     section = request.at("section");
     // Read and merge under one lock so a partial update keeps other settings.
@@ -116,16 +117,15 @@ json ApplySettings(const json& request) {
       for (const auto& [key, param] : appearanceParts) if (patch.contains(key)) parts[param] = patch.at(key);
       if (!PartStateManager::GetInstance()->SetAppearance(parts, patch.value("mouth", 0))) return Fail("角色模型尚未就绪，无法调整装扮");
     }
-    data->Save();
+    saved = data->Save();
   } else if (action == "add_watch" || action == "remove_watch") {
     section = "notifications";
     // The watcher mutex must not be taken while holding GameMutex.
-    ReadSettingsValues(section); // Initialize notify defaults before changing its list.
     if (!app->GetUserStateManager()) return Fail("通知服务尚未就绪");
     const auto uid = request.at("uid").get<std::string>();
     if (action == "add_watch") { app->AddWatch(uid); data->AddFollow(uid); }
     else { app->RemoveWatch(uid); data->RemoveFollow(uid); }
-    data->Save();
+    saved = data->Save();
   } else if (action == "set_shortcut") {
     section = "shortcuts";
     const auto type = request.at("shortcut_type").get<std::string>();
@@ -145,6 +145,7 @@ json ApplySettings(const json& request) {
     data->SetRaw<std::string>(prefix + ".param", target);
   }
   PanelServer::GetInstance()->Notify("SETTINGS_UPDATE");
+  if (!saved) return Fail("设置已应用，但无法保存到磁盘，重启后可能丢失。");
   return {{"ok", true}, {"action", action}, {"settings", ReadSettings(section)}};
 }
 

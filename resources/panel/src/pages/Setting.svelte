@@ -31,6 +31,9 @@
   // notify
   let _uid = "";
   let _watch_list = [];
+  $: uid = _uid.trim();
+  $: uidError = !uid ? "" : !/^[1-9]\d{0,19}$/.test(uid) ? "请输入有效的 B 站 UID（最多 20 位正整数）。"
+    : _watch_list.some(item => String(item.uid) === uid) ? "该用户已在关注列表中。" : "";
   let _dynamic = true;
   let _live = true;
   let _update = true;
@@ -149,8 +152,7 @@
     save("notify", { uid }, "DELETE");
   }
   function addWatch() {
-    const uid = _uid.trim();
-    if (!/^[1-9]\d{0,19}$/.test(uid)) { errors.notify = "请输入有效的 B 站 UID"; return; }
+    if (!uid || uidError) return;
     save("notify", { uid }, "PUT");
   }
 
@@ -358,14 +360,22 @@
       <SettingVolume label="互动语音" description="触摸角色时播放的语音" bind:volume={_touch_volume} bind:muted={_touch_mute} silenced={_mute} on:change={updateAudio} />
       <SettingVolume label="闲置语音" description="闲置时偶尔播放的角色语音" bind:volume={_idle_volume} bind:muted={_idle_mute} silenced={_mute} on:change={updateAudio} />
     </SettingCard>
-
-
   </div>
 
   <div class="settings-grid" class:section-hidden={category !== "notify"}>
     <SettingCard title="关注列表" icon="user" disabled={!saved.notify || saving.notify}>
-      <div class="watch-list">{#each _watch_list as item}<span class="watch-chip">{item.uname || item.uid}<button aria-label={`移除关注 ${item.uname || item.uid}`} on:click={() => removeWatch(item.uid)}>×</button></span>{:else}<p class="setting-help">还没有关注用户，添加一个 UID 开始接收提醒。</p>{/each}</div>
-      <form class="watch-add" on:submit|preventDefault={addWatch}><Input aria-label="用户 UID" placeholder="输入 B 站用户 UID" bind:value={_uid} /><Button type="submit" size="sm" disabled={!_uid.trim()}>添加</Button></form>
+      <div class="watch-list">
+        {#each _watch_list as item}
+          <span class="watch-chip">{item.uname || item.uid}<button aria-label={`移除关注 ${item.uname || item.uid}`} on:click={() => removeWatch(item.uid)}>×</button></span>
+        {:else}
+          <p class="setting-help">还没有关注用户，添加一个 UID 开始接收提醒。</p>
+        {/each}
+      </div>
+      <form class="watch-add" on:submit|preventDefault={addWatch}>
+        <Input aria-label="用户 UID" inputmode="numeric" placeholder="输入 B 站用户 UID" bind:value={_uid} />
+        <Button type="submit" size="sm" disabled={!uid || !!uidError}>添加</Button>
+      </form>
+      {#if uidError}<p class="feedback error" role="alert">{uidError}</p>{/if}
     </SettingCard>
     <SettingCard title="通知偏好" icon="bell" disabled={!saved.notify || saving.notify}>
       <SettingToggle label="动态提醒" description="关注用户发布新动态时通知" bind:checked={_dynamic} on:change={updateNotify} />
@@ -393,7 +403,7 @@
 </div>
 
 <Modal title="Bilibili 扫码登录" bind:open={account_modal} on:open={doLogin} size="sm">
-  <div class="qr-login"><p>使用哔哩哔哩手机客户端扫描二维码</p><div class="qr-frame"><canvas id="qrcode" /></div>
+  <div class="qr-login"><p>使用哔哩哔哩手机客户端扫描二维码</p><div class="qr-frame"><canvas id="qrcode"></canvas></div>
     {#if qr_status}<p role="status">{qr_status}</p>{/if}
     {#if qr_error}<p class="feedback error" role="alert">{qr_error}</p><Button on:click={doLogin}>重试</Button>{:else if qr_status === "二维码已过期，请点击重试"}<Button on:click={doLogin}>重新生成二维码</Button>{/if}
   </div>

@@ -4,7 +4,6 @@
   import strengthIcon from "../assets/at-str.png";
   import willIcon from "../assets/at-will.png";
   import intellectIcon from "../assets/at-int.png";
-  import { Tooltip } from "flowbite-svelte";
 
   export let attribute = "endurance";
   export let value = 0;
@@ -28,23 +27,13 @@
   };
 </script>
 
-<span style="margin-right: 0.5rem;">
-  <span style="font-size: 12px;" class:lack={!fullfill}>
-    {#if attribute === "exp"}
-      <span style="font-size: 0.8rem; color: #66ac66">经验</span>
-    {:else}
-      <img
-        class="at-icon"
-        src={iconMap[attribute]}
-        alt={attributeDesc[attribute]}
-      />
-    {/if}
-    x{value}
-  </span>
-  <Tooltip>{attributeDesc[attribute]}</Tooltip>
+<span class="attribute" class:lack={!fullfill}>
+  {#if iconMap[attribute]}<img class="at-icon" src={iconMap[attribute]} alt="" />{/if}
+  {attributeDesc[attribute]} {value}{fullfill ? "" : "（不足）"}
 </span>
 
 <style>
+  .attribute { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; font-size: 12px; color: var(--green-ink); white-space: nowrap; }
   .at-icon {
     display: inline;
     width: 1rem;
@@ -54,6 +43,6 @@
   }
 
   .lack {
-    color: #ff666b;
+    color: #b83d56;
   }
 </style>

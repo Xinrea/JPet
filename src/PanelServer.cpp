@@ -348,6 +348,12 @@ void PanelServer::doServe() {
         return;
       }
       VoiceChat::GetInstance()->ConfigurationChanged();
+      if (!DataManager::GetInstance()->Save()) {
+        res.status = 500;
+        res.set_content(nlohmann::json{{"error", "设置已应用，但无法保存到磁盘，重启后可能丢失。"},
+                                       {"applied", VoiceSettingsWithDevices()}}.dump(), "application/json");
+        return;
+      }
       res.set_content(VoiceSettingsWithDevices().dump(), "application/json");
     } catch (const nlohmann::json::exception&) {
       res.status = 400;
@@ -445,8 +451,7 @@ void PanelServer::doServe() {
                  try {
                    auto json = nlohmann::json::parse(req.body);
                    DataManager::GetInstance()->UpdateAudio(json.get<AudioSettings>());
-                   DataManager::GetInstance()->Save();
-                   res.status = 200;
+                   res.status = DataManager::GetInstance()->Save() ? 200 : 500;
                  } catch (nlohmann::json::exception &e) {
                    LAppPal::PrintLog("json parse error: %s", e.what());
                    res.status = 400;
@@ -477,8 +482,7 @@ void PanelServer::doServe() {
                    app->SetGreen(green);
                    app->SetLimit(limit);
                    app->SetScale(json.at("scale"));
-                   app->SaveSettings();
-                   res.status = 200;
+                   res.status = app->SaveSettings() ? 200 : 500;
                  } catch (nlohmann::json::exception &e) {
                    LAppPal::PrintLog("json parse error: %s", e.what());
                    res.status = 400;
@@ -495,7 +499,7 @@ void PanelServer::doServe() {
     auto json = nlohmann::json::parse(req.body);
     DataManager::GetInstance()->IsTracking(json.at("track"));
     DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
-    DataManager::GetInstance()->Save();
+    res.status = DataManager::GetInstance()->Save() ? 200 : 500;
   });
   server->Get("/api/config/notify", [](const httplib::Request &req,
                                        httplib::Response &res) {

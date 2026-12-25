@@ -18,7 +18,7 @@ class DataManager {
   bool init();
   DataManager();
 
-  void initNotifySection();
+  void NormalizeConfig();
   // The [voice] table, created when missing; callers hold gameMutex.
   toml::table& VoiceTable();
 
@@ -27,13 +27,7 @@ class DataManager {
 
   template <typename T> T GetConfig(const std::string &section, const std::string &key, T dvalue) {
     std::lock_guard<std::recursive_mutex> lock(gameMutex);
-    T ret;
-    try {
-      ret = data.at(section).as_table()->at(key).value_or(dvalue);
-      return ret;
-    } catch(const std::exception& e) {
-      return dvalue;
-    }
+    return data[section][key].value_or(dvalue);
   }
   
   void GetWindowPos(int *x, int *y);
@@ -46,7 +40,7 @@ class DataManager {
   nlohmann::json LoadVoiceHistory();
   void SaveVoiceHistory(const nlohmann::json& history);
   // Applies the optional fields of a settings payload, including write-only
-  // API keys, after validating all of them.
+  // API keys, after validating all of them. Call Save to persist the TOML.
   bool UpdateVoiceSettings(const nlohmann::json& payload, std::string& error);
 
   void GetDisplay(float* scale, bool* green, bool* rateLimit);
@@ -82,7 +76,8 @@ class DataManager {
   // Serializes settings reads and writes shared with the voice tools.
   std::recursive_mutex& GameMutex() { return gameMutex; }
 
-  void Save();
+  // On failure the previous file is intact and the live settings can be retried.
+  bool Save();
 
   static DataManager* GetInstance();
 };

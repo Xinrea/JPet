@@ -6,7 +6,7 @@
   import AchievementIcon from "../components/AchievementIcon.svelte";
 
   let achievements = [];
-  let total = 50;
+  let total = 0;
   let unlocked = 0;
   let loading = true;
   let error = "";
@@ -80,17 +80,19 @@
   <div class="collection">
     <div class="collection-top">
       <h2 class="collection-title"><span class="title-icon"><AchievementIcon name="trophy" size={21} /></span> 成就收藏</h2>
-      <div class="collection-count"><strong>{unlocked}</strong><span> / {total}</span></div>
+      {#if total > 0}<div class="collection-count"><strong>{unlocked}</strong><span> / {total}</span></div>{/if}
     </div>
-    <div class="progress-label">
-      {#if unlocked === total && total > 0}
-        <span class="complete"><AchievementIcon name="laurel" size={18} /> 全部解锁</span>
-      {:else}
-        <span>待解锁 {total - unlocked} 项</span>
-      {/if}
-      <strong>{percent}%</strong>
-    </div>
-    <progress class="collection-progress" value={unlocked} max={total} aria-label="成就总收集进度"></progress>
+    {#if total > 0}
+      <div class="progress-label">
+        {#if unlocked === total}
+          <span class="complete"><AchievementIcon name="laurel" size={18} /> 全部解锁</span>
+        {:else}
+          <span>待解锁 {total - unlocked} 项</span>
+        {/if}
+        <strong>{percent}%</strong>
+      </div>
+      <progress class="collection-progress" value={unlocked} max={total} aria-label="成就总收集进度"></progress>
+    {/if}
   </div>
 
   {#if error}
@@ -98,7 +100,7 @@
   {/if}
   {#if loading}
     <p class="empty" role="status">正在加载成就…</p>
-  {:else}
+  {:else if !error || achievements.length > 0}
     <div class="categories" aria-label="成就分类">
       {#each categories as name}
         <button class:selected={category === name} aria-pressed={category === name} on:click={() => category = name}>{name}<span class="category-count">{counts[name]}</span></button>
@@ -147,8 +149,8 @@
 </section>
 
 <style>
-  .achievement-page { width: 100%; max-width: 800px; margin: 0 auto; color: var(--ink); }
-  .collection { padding: 16px; background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--card-shadow); background: linear-gradient(120deg, #fff, #f8fceF); }
+  .achievement-page { color: var(--ink); }
+  .collection { padding: 16px; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--card-shadow); background: linear-gradient(120deg, #fff, #f8fcef); }
   .collection-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .collection-title { display: flex; align-items: center; gap: 7px; font-size: 18px; font-weight: 700; color: var(--ink); }
   .title-icon { display: flex; color: #5f813b; }
@@ -174,7 +176,7 @@
   .filter-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .status-tabs { display: flex; align-items: center; gap: 3px; background: #eaf0e6; padding: 3px; border-radius: 8px; }
   .status-tabs button { padding: 6px 10px; font-size: 12px; white-space: nowrap; color: var(--muted); border-radius: 5px; }
-  .status-tabs button.selected { background: white; color: #3f6212; box-shadow: 0 1px 3px var(--ink)15; }
+  .status-tabs button.selected { background: white; color: var(--green-ink); box-shadow: 0 1px 3px #66504426; }
   .sort { width: 115px; flex-shrink: 0; }
   button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid #65a30d; outline-offset: 3px; }
   .result-count { margin: 12px 0 8px; color: var(--muted); font-size: 11px; }
@@ -187,7 +189,7 @@
   .card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
   h2 { font-size: 14px; line-height: 1.5; font-weight: 600; color: var(--ink); }
   .category-label { display: inline-block; margin-left: 8px; font-size: 10px; font-weight: 400; color: var(--muted); vertical-align: middle; }
-  .state { display: flex; align-items: center; gap: 3px; flex-shrink: 0; padding-top: 2px; font-size: 10px; color: #aaa997; }
+  .state { display: flex; align-items: center; gap: 3px; flex-shrink: 0; padding-top: 2px; font-size: 11px; color: var(--muted); }
   .unlocked .state { color: var(--green-ink); }
   .condition { font-size: 12px; line-height: 1.7; color: var(--muted); margin: 4px 0 8px; overflow-wrap: anywhere; }
   .card-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 15px; }

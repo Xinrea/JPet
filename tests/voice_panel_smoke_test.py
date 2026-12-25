@@ -46,10 +46,16 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 raise RuntimeError(f"Native window startup failed ({window.returncode}): "
                                    + (window.stdout + window.stderr).decode(errors="replace")[-2000:])
             print("PASS native pet window startup/exit")
-        if saved_endpoint:
+        elif saved_endpoint:
             # Only the presence flag is needed. Never put a test secret in the keychain.
             Path(profile, "jpet.toml").write_text(
                 f'[voice]\nchat_provider = "thirdparty"\nchat_key_thirdparty = true\nchat_base_url = "{saved_endpoint}"\n'
+            )
+        else:
+            # Valid TOML with invalid section types must behave like missing
+            # settings without discarding unrelated values or valid follows.
+            Path(profile, "jpet.toml").write_text(
+                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["123", 4, "789"]\n'
             )
         process = subprocess.Popen([str(app), "--panel-smoke-test"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -94,7 +100,28 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert not {"provider", "model", "voice", "engine", "cascade", "stt", "tts_model", "tts_voice"} & config.keys()
             assert "catalog" not in config and "has_chat_api_key" not in config
             # Mode can be saved before credentials are configured.
-            assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
+            # A save must replace the file, never truncate the last good copy.
+            config_path = Path(profile, "jpet.toml")
+            previous = config_path.read_bytes()
+            with config_path.open("rb") as old:
+                assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
+                assert old.read() == previous
+            assert config_path.read_bytes() != previous
+            # The file is writable but creating a replacement is not. Report
+            # the failed save without damaging the last successful one.
+            if os.geteuid() != 0:
+                previous = config_path.read_bytes()
+                try:
+                    os.chmod(profile, 0o500)
+                    code, result = request(port, "/api/config/voice", {"input_mode": "toggle"})
+                    assert code == 500 and result["error"]
+                    assert result["applied"]["input_mode"] == "toggle"
+                    assert request(port, "/api/config/voice")[1]["input_mode"] == "toggle"
+                    assert "chat_api_key" not in result["applied"]
+                    assert config_path.read_bytes() == previous
+                finally:
+                    os.chmod(profile, 0o700)
+                assert request(port, "/api/config/voice", {"input_mode": "hold"})[0] == 200
             for invalid_mode in ["", "invalid", None, 123, False]:
                 assert request(port, "/api/config/voice", {"input_mode": invalid_mode})[0] == 400
             assert request(port, "/api/config/voice")[1]["input_mode"] == "hold"
@@ -206,6 +233,10 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert request(port, "/api/voice/speech-model", {"action": "format"})[0] == 400
             assert request(port, "/api/voice/speech-model", {"action": "download"}, "text/plain")[0] == 403
             contents = Path(profile, "jpet.toml").read_text()
+            if not gui:
+                assert request(port, "/api/config/other")[1] == {"track": True, "dropfile": True}
+                assert re.search(r"^\s*live\s*=\s*false", contents, re.MULTILINE)
+                assert re.search(r"""followList\s*=\s*\[\s*["']123["']\s*,\s*["']789["']\s*\]""", contents)
             assert re.search(r'^\s*input_mode\s*=\s*[\"\']hold[\"\']', contents, re.MULTILINE)
             assert re.search(r'^\s*shortcut\s*=\s*[\"\']ControlRight\+Space[\"\']', contents, re.MULTILINE)
             # An empty shortcut restores the default, saved empty so it follows the platform.
