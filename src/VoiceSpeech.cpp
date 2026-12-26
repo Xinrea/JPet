@@ -1,4 +1,5 @@
 #include "VoiceSpeech.hpp"
+#include "VoiceDynamicLibrary.hpp"
 #include "VoiceOnnx.hpp"
 
 #include <sherpa-onnx/c-api/c-api.h>
@@ -7,14 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <type_traits>
 #include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 namespace Voice {
 namespace {
@@ -40,37 +34,23 @@ const Sherpa& LoadSherpa() {
   static Sherpa sherpa;
   static bool loaded = [] {
     if (!LoadOnnxRuntime(sherpa.error)) return false;
-    const auto path = SherpaOnnxLibrary();
-#ifdef _WIN32
-    const int length = MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), nullptr, 0);
-    std::wstring wide(length, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), wide.data(), length);
-    HMODULE library = LoadLibraryExW(wide.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    const auto symbol = [&](const char* name) { return library ? reinterpret_cast<void*>(GetProcAddress(library, name)) : nullptr; };
-#else
-    void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    const auto symbol = [&](const char* name) { return library ? dlsym(library, name) : nullptr; };
-#endif
-    const auto bind = [&](auto& function, const char* name) {
-      function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(symbol(name));
-      return function != nullptr;
-    };
+    const Detail::DynamicLibrary library(SherpaOnnxLibrary());
     // Stock sherpa exits on an unsupported decoding method. Check the patched
     // capability before creating any recognizer, including with an env override.
     using HotwordsVersion = int32_t (*)();
-    const auto hotwordsVersion = reinterpret_cast<HotwordsVersion>(symbol("SherpaOnnxJpetSenseVoiceHotwordsVersion"));
+    const auto hotwordsVersion = reinterpret_cast<HotwordsVersion>(library.Symbol("SherpaOnnxJpetSenseVoiceHotwordsVersion"));
     if (!hotwordsVersion || hotwordsVersion() != 1) {
       sherpa.error = "本地语音识别组件不支持热词解码，请重新安装 JPet";
       return false;
     }
-    if (!bind(sherpa.createRecognizer, "SherpaOnnxCreateOfflineRecognizer") ||
-        !bind(sherpa.destroyRecognizer, "SherpaOnnxDestroyOfflineRecognizer") ||
-        !bind(sherpa.createStream, "SherpaOnnxCreateOfflineStream") ||
-        !bind(sherpa.destroyStream, "SherpaOnnxDestroyOfflineStream") ||
-        !bind(sherpa.acceptWaveform, "SherpaOnnxAcceptWaveformOffline") ||
-        !bind(sherpa.decode, "SherpaOnnxDecodeOfflineStream") ||
-        !bind(sherpa.result, "SherpaOnnxGetOfflineStreamResult") ||
-        !bind(sherpa.destroyResult, "SherpaOnnxDestroyOfflineRecognizerResult")) {
+    if (!library.Bind(sherpa.createRecognizer, "SherpaOnnxCreateOfflineRecognizer") ||
+        !library.Bind(sherpa.destroyRecognizer, "SherpaOnnxDestroyOfflineRecognizer") ||
+        !library.Bind(sherpa.createStream, "SherpaOnnxCreateOfflineStream") ||
+        !library.Bind(sherpa.destroyStream, "SherpaOnnxDestroyOfflineStream") ||
+        !library.Bind(sherpa.acceptWaveform, "SherpaOnnxAcceptWaveformOffline") ||
+        !library.Bind(sherpa.decode, "SherpaOnnxDecodeOfflineStream") ||
+        !library.Bind(sherpa.result, "SherpaOnnxGetOfflineStreamResult") ||
+        !library.Bind(sherpa.destroyResult, "SherpaOnnxDestroyOfflineRecognizerResult")) {
       sherpa.error = "无法加载本地语音识别组件 sherpa-onnx，请重新安装 JPet";
       return false;
     }

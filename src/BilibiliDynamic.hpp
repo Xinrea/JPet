@@ -300,6 +300,49 @@ inline std::string BuildSignedFeedPath(
                    std::time(nullptr));
 }
 
+inline std::string HeaderValue(const httplib::Headers& headers,
+                               const std::string& name) {
+  const auto it = headers.find(name);
+  return it == headers.end() ? std::string{} : it->second;
+}
+
+struct DynamicResponse {
+  int status = 0;
+  std::string body;
+  std::string transport_error;
+};
+
+// cpr fallback headers derived from the httplib headers used for the httplib
+// request. cpr only receives the cookies the API needs, the same User-Agent and
+// referer, and the JSON Accept that Bilibili expects.
+inline cpr::Header BuildFallbackHeaders(const httplib::Headers& headers) {
+  return {{"Cookie", HeaderValue(headers, "Cookie")},
+          {"User-Agent", HeaderValue(headers, "User-Agent")},
+          {"Referer", HeaderValue(headers, "Referer")},
+          {"Accept", "application/json, text/plain, */*"}};
+}
+
+// Transfers an already-signed feed path. cpr is only used when cpp-httplib
+// fails to transfer the response; the cpr response decoding handles compressed
+// responses on some Bilibili CDN paths. `transport_error` holds the httplib
+// failure description for logging.
+inline DynamicResponse FetchDynamicFeed(const std::string& request_path,
+                                        const httplib::Headers& headers) {
+  httplib::SSLClient client("api.bilibili.com", 443);
+  client.set_connection_timeout(std::chrono::seconds(1));
+  client.set_read_timeout(std::chrono::seconds(5));
+  client.set_write_timeout(std::chrono::seconds(5));
+  const auto response = client.Get(request_path.c_str(), headers);
+  if (response) {
+    return {response->status, response->body, {}};
+  }
+  const auto fallback = cpr::Get(
+      cpr::Url{"https://api.bilibili.com" + request_path},
+      BuildFallbackHeaders(headers), cpr::Timeout{5000});
+  return {static_cast<int>(fallback.status_code), fallback.text,
+          httplib::to_string(response.error())};
+}
+
 inline httplib::Headers BuildHeaders(const std::string& cookies,
                                      const std::string& user_agent,
                                      const std::string& uid,

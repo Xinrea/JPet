@@ -17,12 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "build/macos-arm64/bin/JPet/JPet.app/Contents/MacOS/JPet"
 
 
-def request(port, path, payload=None, content_type="application/json"):
-    body = None if payload is None else json.dumps(payload).encode()
+def request(port, path, payload=None, content_type="application/json", headers=None, method=None, body=None):
+    if body is None and payload is not None:
+        body = json.dumps(payload).encode()
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}" + path,
         data=body,
-        headers={"Content-Type": content_type},
+        headers={"Content-Type": content_type, **(headers or {})},
+        method=method,
     )
     try:
         with urllib.request.urlopen(req, timeout=1) as response:
@@ -194,6 +196,25 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert code == 400 and error in result["error"], (invalid, result)
             assert request(port, "/api/voice/chat-models", {"provider": "openrouter"}, "text/plain")[0] == 403
             assert request(port, "/api/config/voice", {"input_mode": "hold"}, "text/plain")[0] == 403
+            # Only local panel pages may change voice state.
+            for evil in [{"Origin": "http://evil.example"}, {"Host": "evil.example:" + str(port)}]:
+                assert request(port, "/api/config/voice", {"input_mode": "hold"}, headers=evil)[0] == 403, evil
+                assert request(port, "/api/voice/chat/stop", {}, headers=evil)[0] == 403, evil
+            assert request(port, "/api/config/voice", {"input_mode": "hold"},
+                           headers={"Origin": "http://localhost:" + str(port)})[0] == 200
+            # Body limits are inclusive and reject oversized payloads before parsing.
+            def padded(json_text, limit):
+                raw = json_text.encode()
+                return raw[:-1] + b" " * (limit - len(raw)) + b"}"
+            assert request(port, "/api/voice/shortcut-recording", body=padded('{"active":false}', 2048))[0] == 200
+            assert request(port, "/api/voice/shortcut-recording", body=padded('{"active":false}', 2049))[0] == 403
+            assert request(port, "/api/config/voice", body=padded('{"input_mode":"hold"}', 4096))[0] == 200
+            assert request(port, "/api/config/voice", body=padded('{"input_mode":"hold"}', 4097))[0] == 403
+            assert request(port, "/api/voice/chat-models", body=padded('{"input_mode":"hold"}', 4096))[0] == 400
+            assert request(port, "/api/voice/chat-models", body=padded('{"input_mode":"hold"}', 4097))[0] == 403
+            # Operations that ignore the body accept requests without JSON content.
+            assert request(port, "/api/voice/chat/stop", body=b"", content_type="text/plain")[0] == 200
+            assert request(port, "/api/voice/history", content_type="text/plain", method="DELETE")[0] == 200
             # Fields of the removed CosyVoice synthesis are ignored, not errors.
             code, saved = request(port, "/api/config/voice", {"chat_provider": "thirdparty", "chat_model": "llama3",
                                                               "chat_base_url": "http://127.0.0.1:11434/v1",
@@ -232,6 +253,9 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert code == 200 and model["state"] == "missing"
             assert request(port, "/api/voice/speech-model", {"action": "format"})[0] == 400
             assert request(port, "/api/voice/speech-model", {"action": "download"}, "text/plain")[0] == 403
+            # The chat endpoint has a larger body allowance than the default guard.
+            assert request(port, "/api/voice/chat", body=padded('{"input_mode":"hold"}', 8192))[0] == 400
+            assert request(port, "/api/voice/chat", body=padded('{"input_mode":"hold"}', 8193))[0] == 403
             contents = Path(profile, "jpet.toml").read_text()
             if not gui:
                 assert request(port, "/api/config/other")[1] == {"track": True, "dropfile": True}

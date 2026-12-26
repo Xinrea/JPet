@@ -114,6 +114,31 @@ int main() {
   }
   {
     Game game;
+    struct PriceCase { int64_t buys, cost, refund; };
+    const PriceCase cases[] = {
+        {0, 10, 5}, {1, 15, 5}, {2, 20, 7}, {24, 38130, 13521}, {25, 53000, 19065}, {26, 53000, 26500}, {100, 53000, 26500}};
+    for (const auto& c : cases) {
+      game.state.attributes["buycnt"] = c.buys;
+      const auto profile = Snapshot(game.state)["profile"];
+      Check(profile["buycost"] == c.cost && profile["revertgain"] == c.refund, "buy and refund prices at buy boundaries");
+    }
+    // Purchase and refund around the 25-purchase price cap.
+    game.state.attributes["buycnt"] = 24;
+    game.state.attributes["exp"] = 100'000;
+    game.Do({{"type", "attr.buy"}, {"attr", "speed"}});
+    Check(game.state.attributes["exp"] == 100'000 - 38130 && game.state.attributes["buycnt"] == 25, "buys before the price cap");
+    game.Do({{"type", "attr.refund"}, {"attr", "speed"}});
+    Check(game.state.attributes["exp"] == 100'000 - 38130 + 19065 && game.state.attributes["buycnt"] == 24,
+          "refunds half the price just paid");
+    game.state.attributes["buycnt"] = 25;
+    game.state.attributes["exp"] = 60'000;
+    game.Do({{"type", "attr.buy"}, {"attr", "speed"}});
+    Check(game.state.attributes["exp"] == 7'000 && game.state.attributes["buycnt"] == 26, "buys at the capped price");
+    game.Do({{"type", "attr.refund"}, {"attr", "speed"}});
+    Check(game.state.attributes["exp"] == 7'000 + 26500 && game.state.attributes["buycnt"] == 25, "refunds half the capped price");
+  }
+  {
+    Game game;
     const auto before = game.state.attributes;
     Rejects([&] { game.Do({{"type", "attr.buy"}, {"attr", "intellect"}}); }, "经验不足", "rejects unaffordable purchases");
     Check(game.state.attributes == before, "rejected purchases change nothing");

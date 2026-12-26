@@ -81,6 +81,16 @@ int main() {
     Error(Voice::ParseWebPage(std::string("plain\0binary", 12), "text/plain", Url), "NUL binary rejected");
     Error(Voice::ParseWebPage("bad\xff", "text/plain", Url), "invalid UTF-8 rejected");
     Error(Html("<p>bad\xed\xa0\x80</p>"), "UTF-8 surrogate rejected");
+    for (const auto* bad : {"\xc0\xaf", "\xe0\x80\xaf", "\xf4\x90\x80\x80", "\xe4\xb8", "\x80"})
+      Error(Voice::ParseWebPage(bad, "text/plain", Url), "overlong, truncated or stray UTF-8 rejected");
+    // Truncation must not split a multi-byte character; boundaries 2 and 3 bytes wide.
+    for (const auto* unit : {"\xc2\xa9", "\xe4\xb8\xad", "\xf0\x9f\x98\x80"}) {
+      std::string text = "ab";
+      while (text.size() <= 8000) text += unit;
+      result = Voice::ParseWebPage(text, "text/plain", Url);
+      Success(result);
+      Check(result["truncated"] == true, "UTF-8 clip boundary");
+    }
     for (const auto* text : {"<title>Just a moment...</title><p>Wait</p>", "<div class='g-recaptcha'>Check</div>",
          "<script src='/cdn-cgi/challenge-platform/a'></script><p>Wait</p>", "<p>Verify you are human</p>",
          "<title>Access denied</title><p>No access</p>"}) Error(Html(text), "challenge rejected");

@@ -2,11 +2,7 @@
   import { createEventDispatcher } from "svelte";
   import { visibleInterval } from "../visibleInterval.js";
   import { Tooltip, Button, Modal } from "flowbite-svelte";
-  import speedIcon from "../assets/at-sp.png";
-  import enduranceIcon from "../assets/at-end.png";
-  import strengthIcon from "../assets/at-str.png";
-  import willIcon from "../assets/at-will.png";
-  import intellectIcon from "../assets/at-int.png";
+  import { attributeKeys, attributeMeta } from "../attributes.js";
   import imgClothes1 from "../assets/c1.png";
   import imgClothes2 from "../assets/c2.png";
   import imgClothes3 from "../assets/c3.png";
@@ -18,16 +14,6 @@
   import BuffIcon from "../components/BuffIcon.svelte";
 
   const clothesImages = [imgClothes1, imgClothes2, imgClothes3];
-  const attributeNames = ["速度", "耐力", "力量", "毅力", "智力"];
-  const attributeIcons = [speedIcon, enduranceIcon, strengthIcon, willIcon, intellectIcon];
-  const attributeDescriptions = ["影响任务完成所需的时间", "任务所需的基础属性", "任务所需的基础属性", "影响任务完成的成功率", "影响经验获取的效率"];
-  const attributeArray = [
-    "speed",
-    "endurance",
-    "strength",
-    "will",
-    "intellect",
-  ];
 
   export let clothes = {
     current: 0,
@@ -94,8 +80,8 @@
   let attributeModal = false;
   let targetAttr = "speed";
   let refund = false;
-  $: targetName = attributeNames[attributeArray.indexOf(targetAttr)];
-  $: reasons = Object.fromEntries(attributeArray.map(attr => [attr, {
+  $: targetName = attributeMeta[targetAttr]?.name;
+  $: reasons = Object.fromEntries(attributeKeys.map(attr => [attr, {
     add: attributes[attr] >= attrLimit ? "属性已达上限" : currentExp < buycost ? `经验不足，需要 ${buycost} EXP` : "",
     refund: attributes[attr] <= 0 || attributes.buycnt <= 0 ? "没有可返还的属性点" : "",
   }]));
@@ -167,13 +153,13 @@
   </section>
 
   <section class="attribute-section"><div class="section-title"><UiIcon name="spark" size={18} /><h2>成长属性</h2><span>加点 {buycost.toLocaleString()} EXP · 上限 {attrLimit}</span></div>
-    <div class="attribute-grid">{#each attributeArray as attr, i}<div class="attribute-card game-card" style={`--attribute-color: ${["#6bb8c5", "#e58ca4", "#e8ad51", "#9e9bd0", "#80b554"][i]}`}>
-      <div class="attribute-name"><img src={attributeIcons[i]} alt="" /><span>{attributeNames[i]}</span></div><Tooltip>{attributeDescriptions[i]}</Tooltip>
+    <div class="attribute-grid">{#each attributeKeys as attr}{@const meta = attributeMeta[attr]}<div class="attribute-card game-card" style={`--attribute-color: ${meta.color}`}>
+      <div class="attribute-name"><img src={meta.icon} alt="" /><span>{meta.name}</span></div><Tooltip>{meta.description}</Tooltip>
       <strong class="attribute-value">{attributes[attr]}</strong>
       <div class="attribute-actions">
         {#each [true, false] as revert}
           {@const reason = reasons[attr][revert ? "refund" : "add"]}
-          <button aria-label={`${revert ? "撤销" : "增加"}${attributeNames[i]}属性`}
+          <button aria-label={`${revert ? "撤销" : "增加"}${meta.name}属性`}
             title={reason || (revert ? `返还 ${revertgain} EXP` : `消耗 ${buycost} EXP`)}
             disabled={busy || !!reason}
             on:mousedown={(event) => { if (event.button === 1) { event.preventDefault(); changeAttribute(attr, revert); } }}

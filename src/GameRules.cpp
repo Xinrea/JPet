@@ -61,14 +61,15 @@ std::optional<int64_t> QueueUpgradeCost(const State& state) {
   if (state.queueUpgrades >= static_cast<int>(QueueUpgradeCosts.size())) return std::nullopt;
   return QueueUpgradeCosts[state.queueUpgrades];
 }
-int64_t BuyCost(const State& state) {
-  const auto buys = Attribute(state, "buycnt");
+// Price of an attribute purchase when `buys` purchases were already made.
+// Exponential until buy 25, then capped at 53000.
+int64_t AttributeBuyCost(int64_t buys) {
   return buys < 25 ? static_cast<int64_t>(std::ceil(10 * std::pow(1.41, static_cast<double>(buys)))) : 53000;
 }
+int64_t BuyCost(const State& state) { return AttributeBuyCost(Attribute(state, "buycnt")); }
+// Refunds half of the previous purchase's price; a buycnt of 0 shows the first price.
 int64_t RefundGain(const State& state) {
-  const auto buys = Attribute(state, "buycnt");
-  const int64_t paid = buys < 26 ? static_cast<int64_t>(std::ceil(10 * std::pow(1.41, static_cast<double>(std::max<int64_t>(0, buys - 1))))) : 53000;
-  return paid / 2;
+  return AttributeBuyCost(std::max<int64_t>(0, Attribute(state, "buycnt") - 1)) / 2;
 }
 bool StarAvailable(const State& state) {
   return std::all_of(Attributes.begin(), Attributes.end(), [&](const char* key) { return Attribute(state, key) >= 53; });

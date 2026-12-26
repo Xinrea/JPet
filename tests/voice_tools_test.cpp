@@ -2,6 +2,7 @@
 #include "DisplayScale.hpp"
 #include "VoiceTools.hpp"
 #include "VoiceBilibili.hpp"
+#include "BilibiliDynamic.hpp"
 #include "VoiceSettingsQueue.hpp"
 #include <chrono>
 #include <atomic>
@@ -545,6 +546,25 @@ int main() {
       Check(dynamics["results"][0] == json{{"type", "av"}, {"author", "UP"}, {"published_at", 1699990000}, {"text", "新视频"},
         {"video", {{"title", "标题"}, {"bvid", "BV1GJ411x7h7"}, {"url", "https://www.bilibili.com/video/BV1GJ411x7h7"}}}, {"url", "https://t.bilibili.com/1245284537985925159"}},
         "dynamics reuse the notifier's text extraction and keep 19-digit IDs");
+
+      {
+        // Shared dynamic feed transport helpers stay offline: header lookup and
+        // the cpr fallback header derivation from the httplib headers.
+        const auto dynamicHeaders = BilibiliDynamic::BuildHeaders(
+            "SESSDATA=abc", "TestAgent/1.0", "42", "buvid3");
+        Check(BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie") ==
+                  BilibiliDynamic::HeaderValue(dynamicHeaders, "cookie") &&
+                  BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie").find("SESSDATA=abc") != std::string::npos,
+              "header lookup is case-insensitive like httplib");
+        Check(BilibiliDynamic::HeaderValue(dynamicHeaders, "X-Missing").empty(),
+              "missing request headers resolve to an empty value");
+        const auto fallbackHeaders = BilibiliDynamic::BuildFallbackHeaders(dynamicHeaders);
+        Check(fallbackHeaders.at("Cookie") == BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie") &&
+                  fallbackHeaders.at("User-Agent") == "TestAgent/1.0" &&
+                  fallbackHeaders.at("Referer") == "https://space.bilibili.com/42/dynamic" &&
+                  fallbackHeaders.at("Accept") == "application/json, text/plain, */*",
+              "cpr fallback reuses the dynamic request headers without querying missing keys");
+      }
 
       routes[api + "/pgc/web/timeline"] = ok({{"code", 0}, {"result", {{{"date", "10-24"}, {"day_of_week", 6}, {"is_today", 1}, {"episodes", {
         {{"title", "已更新"}, {"pub_index", "第4话"}, {"published", 1}, {"episode_id", 7065884}}, {{"title", "待更新"}, {"published", 0}, {"episode_id", 0}}}}}}}});
