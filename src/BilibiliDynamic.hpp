@@ -115,12 +115,6 @@ inline int BusinessCode(const nlohmann::json& response) {
   return code != nullptr && code->is_number_integer() ? code->get<int>() : -1;
 }
 
-inline const nlohmann::json* Items(const nlohmann::json& response) {
-  const auto* data = ObjectField(response, "data");
-  const auto* items = data == nullptr ? nullptr : AnyField(*data, "items");
-  return items != nullptr && items->is_array() ? items : nullptr;
-}
-
 inline std::string Base64Encode(std::string_view value) {
   static constexpr char alphabet[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -300,6 +294,99 @@ inline std::string BuildSignedFeedPath(
                    std::time(nullptr));
 }
 
+inline std::string HeaderValue(const httplib::Headers& headers,
+                               const std::string& name) {
+  const auto it = headers.find(name);
+  return it == headers.end() ? std::string{} : it->second;
+}
+
+struct DynamicResponse {
+  int status = 0;
+  std::string body;
+  std::string transport_error;
+};
+
+enum class FeedStatus {
+  Ok, TransportError, HttpError, RateLimited, InvalidWbi, BusinessError,
+  MissingItems
+};
+
+struct FeedResult {
+  FeedStatus status;
+  std::string message;
+  int cooldown = 0;
+  nlohmann::json items = nullptr;
+};
+
+// Account for risk once per response. Callers own retry timing and WBI state,
+// and catch parse exceptions together with errors processing individual items.
+inline FeedResult HandleFeedResponse(const DynamicResponse& response, time_t now) {
+  if (response.status == 0) {
+    return {FeedStatus::TransportError, "Fetch dynamic failed"};
+  }
+  if (response.status == 412) {
+    return {FeedStatus::RateLimited, "Dynamic API rate limited with HTTP 412",
+            MarkRateLimited(now)};
+  }
+  if (response.status != 200) {
+    return {FeedStatus::HttpError,
+            "Fetch dynamic failed HTTP " + std::to_string(response.status)};
+  }
+
+  auto body = nlohmann::json::parse(response.body);
+  const int code = BusinessCode(body);
+  if (code == 412 || code == -412) {
+    return {FeedStatus::RateLimited,
+            "Dynamic API rate limited with code " + std::to_string(code),
+            MarkRateLimited(now)};
+  }
+  if (code != 0) {
+    return {code == -403 || code == -352 ? FeedStatus::InvalidWbi
+                                        : FeedStatus::BusinessError,
+            "Fetch dynamic failed code " + std::to_string(code)};
+  }
+
+  MarkSuccess();
+  if (auto data = body.find("data"); data != body.end()) {
+    auto items = data->find("items");
+    if (items != data->end() && items->is_array()) {
+      return {FeedStatus::Ok, {}, 0, std::move(*items)};
+    }
+  }
+  return {FeedStatus::MissingItems, "Dynamic response has no data.items array"};
+}
+
+// cpr fallback headers derived from the httplib headers used for the httplib
+// request. cpr only receives the cookies the API needs, the same User-Agent and
+// referer, and the JSON Accept that Bilibili expects.
+inline cpr::Header BuildFallbackHeaders(const httplib::Headers& headers) {
+  return {{"Cookie", HeaderValue(headers, "Cookie")},
+          {"User-Agent", HeaderValue(headers, "User-Agent")},
+          {"Referer", HeaderValue(headers, "Referer")},
+          {"Accept", "application/json, text/plain, */*"}};
+}
+
+// Transfers an already-signed feed path. cpr is only used when cpp-httplib
+// fails to transfer the response; the cpr response decoding handles compressed
+// responses on some Bilibili CDN paths. `transport_error` holds the httplib
+// failure description for logging.
+inline DynamicResponse FetchDynamicFeed(const std::string& request_path,
+                                        const httplib::Headers& headers) {
+  httplib::SSLClient client("api.bilibili.com", 443);
+  client.set_connection_timeout(std::chrono::seconds(1));
+  client.set_read_timeout(std::chrono::seconds(5));
+  client.set_write_timeout(std::chrono::seconds(5));
+  const auto response = client.Get(request_path.c_str(), headers);
+  if (response) {
+    return {response->status, response->body, {}};
+  }
+  const auto fallback = cpr::Get(
+      cpr::Url{"https://api.bilibili.com" + request_path},
+      BuildFallbackHeaders(headers), cpr::Timeout{5000});
+  return {static_cast<int>(fallback.status_code), fallback.text,
+          httplib::to_string(response.error())};
+}
+
 inline httplib::Headers BuildHeaders(const std::string& cookies,
                                      const std::string& user_agent,
                                      const std::string& uid,
@@ -353,6 +440,15 @@ inline bool IsLive(const nlohmann::json& item) {
   return type == "DYNAMIC_TYPE_LIVE" || type == "DYNAMIC_TYPE_LIVE_RCMD" ||
          major_type == "MAJOR_TYPE_LIVE" ||
          major_type == "MAJOR_TYPE_LIVE_RCMD";
+}
+
+inline int64_t LatestNonLivePublishedAt(const nlohmann::json& items,
+                                       int64_t latest) {
+  for (const auto& item : items) {
+    if (IsLive(item)) continue;
+    latest = std::max(latest, ExtractPublishedAt(item));
+  }
+  return latest;
 }
 
 inline std::string CleanText(std::string value) {

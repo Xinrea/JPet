@@ -17,18 +17,139 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "build/macos-arm64/bin/JPet/JPet.app/Contents/MacOS/JPet"
 
 
-def request(port, path, payload=None, content_type="application/json"):
-    body = None if payload is None else json.dumps(payload).encode()
+def request(port, path, payload=None, content_type="application/json", headers=None, method=None, body=None):
+    if body is None and payload is not None:
+        body = json.dumps(payload).encode()
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}" + path,
         data=body,
-        headers={"Content-Type": content_type},
+        headers={"Content-Type": content_type, **(headers or {})},
+        method=method,
     )
     try:
         with urllib.request.urlopen(req, timeout=1) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)
+
+
+def check_account_routes(port):
+    # The isolated profile has no cookies. Never generate a QR code or poll with a key.
+    assert request(port, "/api/account") == (200, {"login": False, "info": {}})
+    assert request(port, "/api/account", method="DELETE") == (200, {"success": True})
+    for suffix in ("", "?qrcode_key="):
+        assert request(port, "/api/account/qr-status" + suffix) == (
+            400, {"success": False, "error": "二维码尚未生成"}
+        )
+
+    # Avatar errors have an empty body rather than a JSON payload.
+    for query, status in (("uid=1", 400), ("v=missing", 400), ("uid=invalid&v=missing", 404)):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/account/avatar?{query}", timeout=1):
+                raise AssertionError(f"unexpected avatar for {query}")
+        except urllib.error.HTTPError as error:
+            assert error.code == status and error.headers["Cache-Control"] == "no-store", query
+            assert error.read() == b""
+    print("PASS empty account, missing QR key and avatar validation")
+
+
+def check_game_routes(port):
+    code, profile = request(port, "/api/profile")
+    assert code == 200 and profile["starcnt"] == 0 and "speed" in profile["attributes"]
+    assert profile["clothes"] == {"current": 0, "unlock": [True, False, False]}
+    code, parts = request(port, "/api/parts")
+    assert code == 200 and parts["ParamCloth1"] is True and parts["ParamCloth2"] is False
+    code, achievements = request(port, "/api/achievements")
+    assert code == 200 and achievements["total"] == len(achievements["list"]) > 0
+    assert achievements["unlocked"] == sum(item["unlocked"] for item in achievements["list"])
+
+    assert request(port, "/api/clothes/0", method="POST") == (200, {"success": True})
+    assert request(port, "/api/clothes/1", method="POST") == (409, {"error": "衣装尚未解锁"})
+    assert request(port, "/api/attr/exp", method="POST") == (409, {"error": "无效属性"})
+    assert request(port, "/api/attr/speed", method="DELETE") == (409, {"error": "没有可返还的属性点"})
+    assert request(port, "/api/star", method="POST") == (409, {"error": "五项属性均需达到 53 才能升星"})
+    print("PASS game profile, parts, achievements, clothes and action errors")
+
+
+def check_task_routes(port):
+    code, tasks = request(port, "/api/task")
+    assert code == 200 and tasks["current"] is None and tasks["queue"] == []
+    # Task IDs use stoi; the same value is a valid (but absent) 64-bit queue entry ID.
+    bad_request = (400, {"error": "任务操作失败，请刷新后重试"})
+    assert request(port, "/api/task/2147483648/start", method="POST") == bad_request
+    assert request(port, "/api/task/queue/2147483648", method="DELETE") == (409, {"error": "该排队任务已开始或已被移除"})
+    code, result = request(port, "/api/task/queue/upgrade", method="POST")
+    assert code == 409 and "星星不足" in result["error"]
+
+    code, tasks = request(port, "/api/task/1/start", method="POST")
+    assert code == 200 and tasks["current"]["id"] == 1
+    assert request(port, "/api/task/1/start", method="POST") == (409, {"error": "已有任务在运行或排队，请加入队列"})
+    code, tasks = request(port, "/api/task/1/queue", method="POST")
+    assert code == 200 and [item["id"] for item in tasks["queue"]] == [1]
+    entry = f'/api/task/queue/{tasks["queue"][0]["entry_id"]}'
+    assert request(port, entry + "/move", {}) == bad_request
+    assert request(port, entry + "/move", {"direction": -1}) == (409, {"error": "已到达队列边界"})
+    code, tasks = request(port, entry, method="DELETE")
+    assert code == 200 and tasks["queue"] == []
+    code, tasks = request(port, "/api/task/1/cancel", method="POST")
+    assert code == 200 and tasks["current"] is None
+    print("PASS task status, actions, queue and request errors")
+
+
+def post_empty(port, path, settings):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}" + path, data=json.dumps(settings).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1) as response:
+        assert response.status == 200 and response.read() == b""
+
+
+def check_config_routes(port):
+    audio = {"volume": 20, "mute": False, "touch_volume": 100, "touch_audio": True,
+             "idle_volume": 100, "idle_audio": True}
+    assert request(port, "/api/config/audio") == (200, audio)
+    audio.update(volume=37, mute=True, touch_volume=41, touch_audio=False, idle_volume=63)
+    post_empty(port, "/api/config/audio", audio)
+    assert request(port, "/api/config/audio") == (200, audio)
+
+    shortcuts = [{"type": 3, "param": ""} for _ in range(4)]
+    assert request(port, "/api/config/shortcut") == (200, shortcuts)
+    shortcuts[2] = {"type": 4, "param": "smoke"}
+    post_empty(port, "/api/config/shortcut/2", shortcuts[2])
+    assert request(port, "/api/config/shortcut") == (200, shortcuts)
+    assert request(port, "/api/dialog/browse/unknown") == (200, {"success": False})
+    print("PASS audio and shortcut defaults, updates and unknown browse type")
+
+
+def check_notification_routes(port, config_path):
+    path = "/api/config/notify"
+    watches = [{"uid": "789", "uname": ""}, {"uid": "123", "uname": ""}]
+    settings = {"dynamic": True, "live": False, "update": True}
+    expected = (200, {**settings, "watch_list": watches})
+    assert request(port, path) == expected
+    previous = config_path.read_bytes()
+    for method, uid in (("PUT", "456"), ("DELETE", "789")):
+        assert request(port, path, {"uid": uid}, method=method) == (503, {"error": "通知服务尚未就绪"})
+        assert request(port, path) == expected
+        assert config_path.read_bytes() == previous
+
+    changed = {"dynamic": False, "live": True, "update": False}
+    post_empty(port, path, changed)
+    assert request(port, path) == (200, {**changed, "watch_list": watches})
+    post_empty(port, path, settings)
+    print("PASS notification settings, configured order and read-only follows without watchers")
+
+
+def check_other_updates(port, config_path):
+    path = "/api/config/other"
+    for track in (False, True):
+        settings = {"track": track, "dropfile": not track}
+        post_empty(port, path, settings)
+        assert request(port, path) == (200, settings)
+        contents = config_path.read_text()
+        for key, value in settings.items():
+            assert re.search(rf"^\s*{key}\s*=\s*{json.dumps(value)}\s*$", contents, re.MULTILINE)
+        assert re.search(r"^\s*extra\s*=\s*7\s*$", contents, re.MULTILINE)
+    print("PASS interaction settings readback, persistence and unrelated fields")
 
 
 def main(gui=False, app=APP, saved_endpoint=None):
@@ -49,13 +170,14 @@ def main(gui=False, app=APP, saved_endpoint=None):
         elif saved_endpoint:
             # Only the presence flag is needed. Never put a test secret in the keychain.
             Path(profile, "jpet.toml").write_text(
+                '[other]\ntrack = "invalid"\ndropfile = false\nextra = 7\n'
                 f'[voice]\nchat_provider = "thirdparty"\nchat_key_thirdparty = true\nchat_base_url = "{saved_endpoint}"\n'
             )
         else:
             # Valid TOML with invalid section types must behave like missing
             # settings without discarding unrelated values or valid follows.
             Path(profile, "jpet.toml").write_text(
-                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["123", 4, "789"]\n'
+                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["789", 4, "123"]\n'
             )
         process = subprocess.Popen([str(app), "--panel-smoke-test"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -74,7 +196,12 @@ def main(gui=False, app=APP, saved_endpoint=None):
             else:
                 raise RuntimeError("Panel server did not start")
             assert code == 200 and not {"api_key", "has_api_key", "workspace_id"} & config.keys()
+            config_path = Path(profile, "jpet.toml")
             if saved_endpoint:
+                assert request(port, "/api/config/notify") == (
+                    200, {"dynamic": True, "live": True, "update": True, "watch_list": None}
+                )
+                assert request(port, "/api/config/other") == (200, {"track": True, "dropfile": False})
                 assert config["chat_keys"]["thirdparty"] and config["chat_base_url"] == saved_endpoint
                 changed = {"chat_provider": "thirdparty", "chat_base_url": "https://new.example.org/v1"}
                 code, result = request(port, "/api/config/voice", changed)
@@ -84,7 +211,16 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert request(port, "/api/config/voice", {"chat_provider": "deepseek"})[0] == 200
                 assert request(port, "/api/config/voice", changed)[0] == 400
                 print("PASS third-party key stays bound to its endpoint across provider changes")
+                # Reading an invalid field falls back without overwriting it on save.
+                assert re.search(r"""^\s*track\s*=\s*["']invalid["']""", config_path.read_text(), re.MULTILINE)
+                check_other_updates(port, config_path)
                 return
+            if not gui:
+                check_notification_routes(port, config_path)
+            check_account_routes(port)
+            check_game_routes(port)
+            check_task_routes(port)
+            check_config_routes(port)
             # Invalid scales must be rejected before touching the native window.
             for scale in [0, -1, 0.09, 3.1, None, True, "1"]:
                 code, result = request(port, "/api/config/display", {"green": False, "limit": False, "scale": scale})
@@ -101,7 +237,6 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert "catalog" not in config and "has_chat_api_key" not in config
             # Mode can be saved before credentials are configured.
             # A save must replace the file, never truncate the last good copy.
-            config_path = Path(profile, "jpet.toml")
             previous = config_path.read_bytes()
             with config_path.open("rb") as old:
                 assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
@@ -185,6 +320,12 @@ def main(gui=False, app=APP, saved_endpoint=None):
                             {"chat_provider": "thirdparty", "chat_base_url": "https://user:pw@example.com"},
                             {"chat_provider": "deepseek", "chat_model": "bad model"}]:
                 assert request(port, "/api/config/voice", invalid)[0] == 400, invalid
+            # Even for a built-in service, validate the URL before discarding it.
+            invalid_chat = {"chat_provider": "deepseek", "chat_base_url": "invalid", "chat_vision": 1}
+            for fields, error in [({"input_device": 1, "chat_model": 1}, "请重新选择麦克风和扬声器"),
+                                  ({"chat_model": 1}, "请选择有效的模型"),
+                                  ({}, "接口地址需以 https:// 开头（本机地址可用 http://），且不能包含账号信息")]:
+                assert request(port, "/api/config/voice", {**invalid_chat, **fields}) == (400, {"error": error})
             # Model lists: a known service, a valid endpoint and a key are checked before any request is sent.
             for invalid, error in [({"provider": "bailian"}, "大模型服务"), ({"provider": "deepseek"}, "API Key"),
                                    ({"provider": "deepseek", "api_key": "bad key"}, "API Key"),
@@ -194,6 +335,25 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert code == 400 and error in result["error"], (invalid, result)
             assert request(port, "/api/voice/chat-models", {"provider": "openrouter"}, "text/plain")[0] == 403
             assert request(port, "/api/config/voice", {"input_mode": "hold"}, "text/plain")[0] == 403
+            # Only local panel pages may change voice state.
+            for evil in [{"Origin": "http://evil.example"}, {"Host": "evil.example:" + str(port)}]:
+                assert request(port, "/api/config/voice", {"input_mode": "hold"}, headers=evil)[0] == 403, evil
+                assert request(port, "/api/voice/chat/stop", {}, headers=evil)[0] == 403, evil
+            assert request(port, "/api/config/voice", {"input_mode": "hold"},
+                           headers={"Origin": "http://localhost:" + str(port)})[0] == 200
+            # Body limits are inclusive and reject oversized payloads before parsing.
+            def padded(json_text, limit):
+                raw = json_text.encode()
+                return raw[:-1] + b" " * (limit - len(raw)) + b"}"
+            assert request(port, "/api/voice/shortcut-recording", body=padded('{"active":false}', 2048))[0] == 200
+            assert request(port, "/api/voice/shortcut-recording", body=padded('{"active":false}', 2049))[0] == 403
+            assert request(port, "/api/config/voice", body=padded('{"input_mode":"hold"}', 4096))[0] == 200
+            assert request(port, "/api/config/voice", body=padded('{"input_mode":"hold"}', 4097))[0] == 403
+            assert request(port, "/api/voice/chat-models", body=padded('{"input_mode":"hold"}', 4096))[0] == 400
+            assert request(port, "/api/voice/chat-models", body=padded('{"input_mode":"hold"}', 4097))[0] == 403
+            # Operations that ignore the body accept requests without JSON content.
+            assert request(port, "/api/voice/chat/stop", body=b"", content_type="text/plain")[0] == 200
+            assert request(port, "/api/voice/history", content_type="text/plain", method="DELETE")[0] == 200
             # Fields of the removed CosyVoice synthesis are ignored, not errors.
             code, saved = request(port, "/api/config/voice", {"chat_provider": "thirdparty", "chat_model": "llama3",
                                                               "chat_base_url": "http://127.0.0.1:11434/v1",
@@ -225,24 +385,35 @@ def main(gui=False, app=APP, saved_endpoint=None):
             code, saved = request(port, "/api/config/voice", {"chat_model": "deepseek-chat", "input_mode": "hold"})
             assert code == 200 and saved["chat_provider"] == "deepseek" and saved["chat_model"] == "deepseek-chat"
             assert saved["chat_context_window"] == 32768
-            assert request(port, "/api/config/voice", {"chat_context_window": 65536})[1]["chat_context_window"] == 65536
-            assert request(port, "/api/config/voice", {"chat_provider": "openrouter", "chat_model": "deepseek-chat"})[1]["chat_context_window"] == 32768
+            # The same model id retains vision across services, but not capacity.
+            code, saved = request(port, "/api/config/voice", {"chat_context_window": 65536, "chat_vision": True})
+            assert code == 200 and saved["chat_context_window"] == 65536 and saved["chat_vision"] is True
+            code, saved = request(port, "/api/config/voice", {"chat_provider": "openrouter", "chat_model": " deepseek-chat "})
+            assert code == 200 and saved["chat_context_window"] == 32768 and saved["chat_vision"] is True
             assert request(port, "/api/config/voice", {"chat_provider": "deepseek", "chat_model": "deepseek-chat"})[1]["chat_context_window"] == 32768
             code, model = request(port, "/api/voice/speech-model", {"action": "cancel"})
             assert code == 200 and model["state"] == "missing"
             assert request(port, "/api/voice/speech-model", {"action": "format"})[0] == 400
             assert request(port, "/api/voice/speech-model", {"action": "download"}, "text/plain")[0] == 403
+            # The chat endpoint has a larger body allowance than the default guard.
+            assert request(port, "/api/voice/chat", body=padded('{"input_mode":"hold"}', 8192))[0] == 400
+            assert request(port, "/api/voice/chat", body=padded('{"input_mode":"hold"}', 8193))[0] == 403
             contents = Path(profile, "jpet.toml").read_text()
             if not gui:
                 assert request(port, "/api/config/other")[1] == {"track": True, "dropfile": True}
                 assert re.search(r"^\s*live\s*=\s*false", contents, re.MULTILINE)
-                assert re.search(r"""followList\s*=\s*\[\s*["']123["']\s*,\s*["']789["']\s*\]""", contents)
+                assert re.search(r"""followList\s*=\s*\[\s*["']789["']\s*,\s*["']123["']\s*\]""", contents)
             assert re.search(r'^\s*input_mode\s*=\s*[\"\']hold[\"\']', contents, re.MULTILINE)
             assert re.search(r'^\s*shortcut\s*=\s*[\"\']ControlRight\+Space[\"\']', contents, re.MULTILINE)
             # An empty shortcut restores the default, saved empty so it follows the platform.
             code, saved = request(port, "/api/config/voice", {"shortcut": ""})
             assert code == 200 and saved["shortcut"] == config["shortcut"] and saved["shortcut_default"] is True
-            assert re.search(r'^\s*shortcut\s*=\s*[\"\'][\"\']', Path(profile, "jpet.toml").read_text(), re.MULTILINE)
+            saved_contents = config_path.read_text()
+            assert re.search(r'^\s*shortcut\s*=\s*[\"\'][\"\']', saved_contents, re.MULTILINE)
+            if not gui:
+                # GET reads track first (creates only [other]), then fills in dropfile.
+                assert not re.search(r"^\s*track\s*=", saved_contents, re.MULTILINE)
+                assert re.search(r"^\s*dropfile\s*=\s*true\s*$", saved_contents, re.MULTILINE)
             assert not re.search(r'^\s*tts_(model|voice)\s*=', contents, re.MULTILINE)
             assert not re.search(r"^\s*(api_key|chat_api_key|provider|engine|has_chat_api_key|has_api_key|workspace_id)\s*=", contents, re.MULTILINE)
             assert re.search(r'^\s*chat_provider\s*=\s*[\"\']deepseek[\"\']', contents, re.MULTILINE)

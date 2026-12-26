@@ -52,6 +52,24 @@ int main() {
     Check(result["results"][0]["snippet"] == "one two three fourfive six — seven", "whitespace and nested inline text");
     Check(result["results"][0]["url"] == "https://example.com/?a=1&b=2", "href entity decoding");
 
+    result = Parse("<h2><a class='result__a' href='https://example.com'>"
+      "&#0; &#xD800; &#x110000; &#999999999999999999999; &#xzz;</a></h2>"
+      "<div class='result__snippet'>&#1;A&#127;B&#0;C</div>");
+    Check(result["results"][0]["title"] == "� � &#x110000; &#999999999999999999999; &#xzz;", "invalid numeric entities kept literal or replaced");
+    Check(result["results"][0]["snippet"] == "AB�C", "control entities filtered from search text, not replaced");
+    const std::string maxEntity = "&#" + std::string(28, '0') + "65;";
+    const std::string overEntity = "&#" + std::string(29, '0') + "65;";
+    result = Parse(Entry("https://example.com", maxEntity + " " + overEntity));
+    Check(result["results"][0]["title"] == "A " + overEntity, "entity reference length boundary");
+
+    std::string tag = R"(<a title='a > b' data-label="c > d" class='result__a' href='https://example.com')";
+    tag.resize(16384, ' ');  // Search counts from '<' itself.
+    result = Parse(tag + ">Example</a>");
+    Check(result["results"][0]["title"] == "Example", "quoted delimiters at search tag length limit");
+    Error(Page(tag + " >Example</a>"), "search tag one byte over limit");
+    Error(Page(Entry("https://example.com")) + "<br title=\"unfinished>", "unclosed double quote after results");
+    Error(Page(Entry("https://example.com")) + "<br", "missing tag end after results");
+
     result = Parse("<h2><a class='result__a' href='https://one.example'>One</a></h2>"
       "<div class='result__snippet'>First</div><h2><a class='result__a' href='https://two.example'>Two</a></h2>"
       "<div class='result__snippet'>Second</div>");
@@ -74,6 +92,7 @@ int main() {
     for (const auto& url : {"javascript:alert(1)", "data:text/html,unsafe", "file:///tmp/test", "ftp://example.com", "/relative",
          "https://", "http:///example.com", "https://user:pass@example.com", "https://@example.com", "https://exa mple.com/",
          "https://example.com/\\path", "https://example.com/%zz", "https://example.com/%0a", "https://example.com/&#10;",
+         "https://example.com/&#1;", "https://example.com/&#127;",
          "/l/?uddg=javascript%3Aalert(1)", "/l/?uddg=https%3A%2F%2Fexample.com%2F%250A", "/l/?rut=missing",
          "/l/?uddg=https%3A%2F%2Fone.example&amp;uddg=https%3A%2F%2Ftwo.example",
          "/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fl%2F%3Fuddg%3Dx", "https://duckduckgo.com/y.js?ad=1"}) {
@@ -101,7 +120,18 @@ int main() {
     Error(Page(Entry("https://example.com")) + "<div class='no-results'>No results found</div>", "contradictory page fails closed");
     Error(std::string(2 * 1024 * 1024 + 1, 'x'), "HTML input bound");
     Error(Page(Entry("https://example.com", std::string("bad\xff", 4))), "invalid UTF-8 HTML");
+    for (const auto* bad : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe4\xb8", "\x80"})
+      Error(Page(Entry("https://example.com", std::string("bad") + bad)), "invalid UTF-8 HTML boundaries");
+    for (const auto* bad : {"\xc0\xaf", "\xe4\xb8"})
+      Check(Voice::ParseDuckDuckGoSearch(Page(Entry("https://example.com")), std::string("q") + bad, 5)["ok"] == false,
+            "invalid UTF-8 query boundaries");
     Check(Voice::ParseDuckDuckGoSearch(Page(Entry("https://example.com")), std::string(1025, 'q'), 5)["ok"] == false, "query bound");
+    // Title byte cap (256) falls inside a 3-byte character when preceded by "ab".
+    std::string title = "ab";
+    for (int i = 0; i < 100; ++i) title += "\xe4\xb8\xad";
+    result = Parse(Entry("https://example.com", title));
+    Check(result["ok"] == true && result["results"][0]["title"].get<std::string>().size() == 254 &&
+          json::parse(result["results"][0].dump()) == result["results"][0], "UTF-8 cap never splits a character");
 
     std::string entries;
     for (int i = 0; i < 8; ++i) entries += Entry("https://example.com/" + std::to_string(i));

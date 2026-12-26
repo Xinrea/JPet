@@ -41,13 +41,29 @@ int main() {
     Check(result["content"] == "\"quoted\" 'single' & <literal> &lt; 😀 one two — – … © &unknown;", "single-pass entity decoding");
     result = Html("<p>&#0; &#xD800; &#x110000; &#999999999999999999999; &#xzz;</p>");
     Success(result);
-    Check(result["content"].get<std::string>().find("�") != std::string::npos, "invalid numeric codepoints replaced");
+    Check(result["content"] == "� � &#x110000; &#999999999999999999999; &#xzz;", "invalid numeric codepoints replaced or kept literal");
+    result = Html("<p>&#1;A&#127;B&#0;C</p>");
+    Success(result);
+    Check(result["content"] == "�A�B�C", "control entities replaced in fetched text");
+    const std::string maxEntity = "&#" + std::string(28, '0') + "65;";
+    const std::string overEntity = "&#" + std::string(29, '0') + "65;";
+    result = Html("<p>" + maxEntity + " " + overEntity + "</p>");
+    Success(result);
+    Check(result["content"] == "A " + overEntity, "entity reference length boundary");
     result = Html("<head><title>Implicit head end</title><body><p>Visible paragraph");
     Success(result);
     Check(result["content"] == "Visible paragraph", "optional HTML end tags tolerated");
     result = Html("<script>hidden </scripture> still hidden</script><p>visible</p>");
     Success(result);
     Check(result["content"] == "visible", "raw-text closing name boundary");
+
+    std::string tagBody = R"(p title='a > b' data-label="c > d")";
+    tagBody.resize(16384, ' ');  // Fetch counts from just after '<'.
+    result = Html("<" + tagBody + ">visible</p>");
+    Check(result["content"] == "visible", "quoted delimiters at fetch tag length limit");
+    Error(Html("<" + tagBody + " >visible</p>"), "fetch tag one byte over limit");
+    Error(Html("visible<p title=\"unfinished>text"), "unclosed double quote after readable text");
+    Error(Html("visible<p"), "missing tag end after readable text");
 
     result = Voice::ParseWebPage("  A plain line\n第二行 &amp; <tag>\tend  ", " TEXT/PLAIN ; charset=UTF-8", Url);
     Success(result);
@@ -81,6 +97,16 @@ int main() {
     Error(Voice::ParseWebPage(std::string("plain\0binary", 12), "text/plain", Url), "NUL binary rejected");
     Error(Voice::ParseWebPage("bad\xff", "text/plain", Url), "invalid UTF-8 rejected");
     Error(Html("<p>bad\xed\xa0\x80</p>"), "UTF-8 surrogate rejected");
+    for (const auto* bad : {"\xc0\xaf", "\xe0\x80\xaf", "\xf4\x90\x80\x80", "\xe4\xb8", "\x80"})
+      Error(Voice::ParseWebPage(bad, "text/plain", Url), "overlong, truncated or stray UTF-8 rejected");
+    // Truncation must not split a multi-byte character; boundaries 2 and 3 bytes wide.
+    for (const auto* unit : {"\xc2\xa9", "\xe4\xb8\xad", "\xf0\x9f\x98\x80"}) {
+      std::string text = "ab";
+      while (text.size() <= 8000) text += unit;
+      result = Voice::ParseWebPage(text, "text/plain", Url);
+      Success(result);
+      Check(result["truncated"] == true, "UTF-8 clip boundary");
+    }
     for (const auto* text : {"<title>Just a moment...</title><p>Wait</p>", "<div class='g-recaptcha'>Check</div>",
          "<script src='/cdn-cgi/challenge-platform/a'></script><p>Wait</p>", "<p>Verify you are human</p>",
          "<title>Access denied</title><p>No access</p>"}) Error(Html(text), "challenge rejected");

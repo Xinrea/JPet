@@ -1,17 +1,13 @@
 #include "VoiceOnnx.hpp"
+#include "VoiceDynamicLibrary.hpp"
 
 #include <onnxruntime_c_api.h>
 
 #include <cstdlib>
 #include <mutex>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
-#endif
 #endif
 
 namespace Voice {
@@ -27,16 +23,6 @@ std::string Directory(const std::string& path) {
   return slash == std::string::npos ? std::string{} : path.substr(0, slash);
 }
 
-#ifdef _WIN32
-std::wstring Wide(const std::string& value) {
-  if (value.empty()) return {};
-  const int length = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
-  std::wstring out(length, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), out.data(), length);
-  return out;
-}
-#endif
-
 // Loads the library once for the process lifetime; models share one OrtEnv.
 const Runtime& LoadRuntime() {
   static Runtime runtime;
@@ -44,15 +30,9 @@ const Runtime& LoadRuntime() {
   std::call_once(once, [] {
     const auto path = OnnxRuntimeLibrary();
     using GetApiBase = const OrtApiBase* (ORT_API_CALL*)();
+    const Detail::DynamicLibrary library(path);
     GetApiBase getApiBase = nullptr;
-#ifdef _WIN32
-    // A full path avoids picking up an older onnxruntime.dll from System32.
-    if (HMODULE library = LoadLibraryExW(Wide(path).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
-      getApiBase = reinterpret_cast<GetApiBase>(GetProcAddress(library, "OrtGetApiBase"));
-#else
-    if (void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL))
-      getApiBase = reinterpret_cast<GetApiBase>(dlsym(library, "OrtGetApiBase"));
-#endif
+    library.Bind(getApiBase, "OrtGetApiBase");
     if (!getApiBase) {
       runtime.error = "无法加载本地语音组件 onnxruntime，请重新安装 JPet";
       return;
@@ -135,7 +115,7 @@ std::unique_ptr<OnnxModel> OnnxModel::Load(const std::string& path, std::string&
       impl->Failed(api->SetInterOpNumThreads(options, 1), detail) ||
       impl->Failed(api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL), detail);
 #ifdef _WIN32
-  if (!failed) failed = impl->Failed(api->CreateSession(runtime.env, Wide(path).c_str(), options, &impl->session), detail);
+  if (!failed) failed = impl->Failed(api->CreateSession(runtime.env, Detail::WidePath(path).c_str(), options, &impl->session), detail);
 #else
   if (!failed) failed = impl->Failed(api->CreateSession(runtime.env, path.c_str(), options, &impl->session), detail);
 #endif

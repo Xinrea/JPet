@@ -1,7 +1,7 @@
 ﻿#include "UserStateManager.h"
 #include "DataManager.hpp"
-#include "LAppDefine.hpp"
 #include "LAppPal.hpp"
+#include "Platform.hpp"
 
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #define CPPHTTPLIB_OPENSSL_SUPPORT
@@ -9,28 +9,6 @@
 
 #include <httplib.h>
 #include <cstdlib>
-
-#ifdef __APPLE__
-#include "Platform.hpp"
-#else
-using namespace WinToastLib;
-#endif
-
-void UserStateManager::Notify(const wstring& title, const wstring& content,
-                              WinToastEventHandler* handler) {
-#ifdef __APPLE__
-  std::unique_ptr<WinToastEventHandler> owned(handler);
-  Platform::Notify(title, content, handler ? handler->GetUrl() : "");
-#else
-  WinToastTemplate templ = WinToastTemplate(WinToastTemplate::ImageAndText02);
-  // convert char* to wstring
-  templ.setTextField(title, WinToastTemplate::FirstLine);
-  templ.setTextField(content, WinToastTemplate::SecondLine);
-  std::wstring img = LAppDefine::execPath + std::wstring(L"resources/imgs/Avatar.png");
-  templ.setImagePath(img);
-  WinToast::instance()->showToast(templ, handler, nullptr);
-#endif
-}
 
 #ifdef __APPLE__
 void UserStateManager::Init(const std::vector<std::string>& list, void* parent) {
@@ -42,11 +20,7 @@ void UserStateManager::Init(const std::vector<std::string>& list, void* parent) 
 void UserStateManager::Init(const std::vector<std::string>& list, HWND parent) {
   // 通知初始化
   LAppPal::PrintLog(LogLevel::Info, "[LAppDelegate]Notification Init");
-  WinToast::instance()->setAppName(L"JPet");
-  const auto aumi =
-      WinToast::configureAUMI(L"JoiGroup", L"JPetProject", L"JPet", LAppPal::StringToWString(VERSION));
-  WinToast::instance()->setAppUserModelId(aumi);
-  WinToast::instance()->initialize();
+  Platform::InitializeNotifications();
 #endif
 
   try {
@@ -111,9 +85,8 @@ void UserStateManager::CheckThread(const vector<string>& list) {
             LAppPal::StringToWString(messageInfo.target.roomtitle);
         if (messageInfo.type == MessageType::LiveMessage &&
             _liveNotifyEnabled) {
-          Notify(wuname + L" - 直播中", wroomtitle,
-                 new WinToastEventHandler("https://live.bilibili.com/" +
-                                          messageInfo.target.roomid));
+          Platform::Notify(wuname + L" - 直播中", wroomtitle,
+                           "https://live.bilibili.com/" + messageInfo.target.roomid);
         }
         if (messageInfo.type == MessageType::DynamicMessage &&
             _dynamicNotifyEnabled) {
@@ -121,9 +94,8 @@ void UserStateManager::CheckThread(const vector<string>& list) {
           if (wdesc.empty()) {
             wdesc = L"动态有更新";
           }
-          Notify(wuname + L" - 新动态", wdesc,
-                 new WinToastEventHandler("https://t.bilibili.com/" +
-                                          messageInfo.extra1));
+          Platform::Notify(wuname + L" - 新动态", wdesc,
+                           "https://t.bilibili.com/" + messageInfo.extra1);
         }
       }
       if (status != CheckStatus::SUCCESS) {

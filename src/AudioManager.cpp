@@ -27,22 +27,7 @@ bool AudioManager::Initialize() {
   }
   FMOD::System_Create(&_system);
   _system->init(256, FMOD_INIT_NORMAL, 0);
-  // load filenames of all audio file
-  auto audio_file_list = LAppPal::ListFolder(L"resources/audios/");
-  for (const std::wstring& f : audio_file_list) {
-    if (LAppPal::StartWith(f, L"s")) {
-      start_audios_.push_back(f);
-      continue;
-    }
-    if (LAppPal::StartWith(f, L"i")) {
-      idle_audios_.push_back(f);
-      continue;
-    }
-    if (LAppPal::StartWith(f, L"r")) {
-      click_audios_.push_back(f);
-      continue;
-    }
-  }
+  files_.Append(LAppPal::ListFolder(AudioFiles::Directory));
   return true;
 }
 
@@ -66,34 +51,9 @@ void AudioManager::Play3dSound(AudioType t) {
 
 void AudioManager::Play3dSound(AudioType t, int no) {
   LAppPal::PrintLog(LogLevel::Debug, "[AudioManager]Play Sound: %d %d", t, no);
-  wstring target_audio_file;
-  switch (t) {
-    case AudioType::START: {
-      if (start_audios_.empty()) {
-        return;
-      }
-      no = no % start_audios_.size();
-      target_audio_file = start_audios_[no];
-      break;
-    }
-    case AudioType::IDLE: {
-      if (idle_audios_.empty()) {
-        return;
-      }      
-      no = no % idle_audios_.size();
-      target_audio_file = idle_audios_[no];
-      break;
-    }
-    case AudioType::CLICK: {
-      if (click_audios_.empty()) {
-        return;
-      }      
-      no = no % click_audios_.size();
-      target_audio_file = click_audios_[no];
-      break;
-    }
+  if (auto file = files_.Indexed(t, no, AudioFiles::IndexMode::Windows)) {
+    Play3dSound(t, *file);
   }
-  Play3dSound(t, L"resources/audios/" + target_audio_file);
 }
 
 void AudioManager::Play3dSound(AudioType t, const wstring& target_audio_file) {

@@ -64,51 +64,23 @@ void PartStateManager::Toggle(const std::string& key, bool enable) {
   if (!enable && entry.getValue(model) == 0) {
     return;
   }
-  // construct expresion
+  const vector<string>* exclusive_keys = nullptr;
   if (LAppPal::StartWith(entry.key, "ParamCloth")) {
-    // create special expression that makes this key to 30 but others to 0
-    csmVector<CubismExpressionMotion::ExpressionParameter> parameters;
-    for (const string& ckey : clothes_keys_) {
-      if (ckey == entry.key) {
-        if (entry.getValue(model) == 30) {
-          continue;
-        }
-        CubismExpressionMotion::ExpressionParameter param;
-        param.ParameterId = param_map_[ckey].id;
-        param.BlendType = CubismExpressionMotion::ExpressionBlendType::Additive;
-        param.Value = 30;
-        parameters.PushBack(param);
-        continue;
-      }
-      CubismExpressionMotion::ExpressionParameter param;
-      param.ParameterId = param_map_[ckey].id;
-      param.BlendType = CubismExpressionMotion::ExpressionBlendType::Additive;
-      param.Value = -30;
-      parameters.PushBack(param);
-    }
-
-    auto motion = CubismExpressionMotion::Create(parameters, 0.5f, 0.5f);
-    current->StartMotion(motion);
-    return;
+    exclusive_keys = &clothes_keys_;
+  } else if (LAppPal::StartWith(entry.key, "ParamMouth")) {
+    exclusive_keys = &mouth_keys_;
   }
-  if (LAppPal::StartWith(entry.key, "ParamMouth")) {
+  if (exclusive_keys) {
     csmVector<CubismExpressionMotion::ExpressionParameter> parameters;
-    for (const string& mkey : mouth_keys_) {
-      if (mkey == entry.key) {
-        if (entry.getValue(model) == 30) {
-          continue;
-        }
-        CubismExpressionMotion::ExpressionParameter param;
-        param.ParameterId = param_map_[mkey].id;
-        param.BlendType = CubismExpressionMotion::ExpressionBlendType::Additive;
-        param.Value = 30;
-        parameters.PushBack(param);
+    for (const string& group_key : *exclusive_keys) {
+      const bool selected = group_key == entry.key;
+      if (selected && entry.getValue(model) == 30) {
         continue;
       }
       CubismExpressionMotion::ExpressionParameter param;
-      param.ParameterId = param_map_[mkey].id;
+      param.ParameterId = param_map_[group_key].id;
       param.BlendType = CubismExpressionMotion::ExpressionBlendType::Additive;
-      param.Value = -30;
+      param.Value = selected ? 30 : -30;
       parameters.PushBack(param);
     }
     auto motion = CubismExpressionMotion::Create(parameters, 0.5f, 0.5f);

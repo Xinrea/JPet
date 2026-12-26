@@ -1,35 +1,16 @@
 <script>
-  import endIcon from "../assets/at-end.png";
-  import speedIcon from "../assets/at-sp.png";
-  import strengthIcon from "../assets/at-str.png";
-  import willIcon from "../assets/at-will.png";
-  import intellectIcon from "../assets/at-int.png";
+  import { attributeMeta } from "../attributes.js";
 
   export let attribute = "endurance";
   export let value = 0;
   export let fullfill = false;
 
-  let iconMap = {
-    endurance: endIcon,
-    speed: speedIcon,
-    strength: strengthIcon,
-    will: willIcon,
-    intellect: intellectIcon,
-  };
-
-  let attributeDesc = {
-    endurance: "耐力",
-    speed: "速度",
-    strength: "力量",
-    will: "毅力",
-    intellect: "智力",
-    exp: "经验",
-  };
+  $: meta = attributeMeta[attribute];
 </script>
 
 <span class="attribute" class:lack={!fullfill}>
-  {#if iconMap[attribute]}<img class="at-icon" src={iconMap[attribute]} alt="" />{/if}
-  {attributeDesc[attribute]} {value}{fullfill ? "" : "（不足）"}
+  {#if meta?.icon}<img class="at-icon" src={meta.icon} alt="" />{/if}
+  {meta?.name ?? (attribute === "exp" ? "经验" : "")} {value}{fullfill ? "" : "（不足）"}
 </span>
 
 <style>

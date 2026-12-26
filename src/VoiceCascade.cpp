@@ -21,12 +21,6 @@ const std::string SummaryPrompt =
     "只输出简洁摘要，优先保留对继续任务必需的信息。";
 constexpr int MaxRounds = 8;
 constexpr size_t MaxImages = 3;  // Per reply; older screenshots are dropped.
-
-std::string Trimmed(const std::string& text) {
-  const auto first = text.find_first_not_of(" \t\r\n");
-  if (first == std::string::npos) return {};
-  return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
 }  // namespace
 
 
@@ -172,7 +166,6 @@ void Pipeline::StartStream(uint64_t from, bool tentative) {
   streaming_ = true;
   streamFrom_ = streamStart_ = std::max(from, inputBase_);
   listen_ = tentative ? Listen::Tentative : Listen::Active;
-  interim_.clear();
   localAudio_.clear();
   partialAt_ = 0;
   FlushStream();
@@ -213,9 +206,8 @@ void Pipeline::CommitStream() {
 // ---- Recognition (local SenseVoice) ----------------------------------------------
 
 void Pipeline::OnInterim(const std::string& text) {
-  interim_ = text;
   // A tentative turn becomes a barge-in once it is clearly not our own echo.
-  if (listen_ == Listen::Tentative && CodePoints(Trimmed(interim_)) >= 2 && !LooksLikeEcho(interim_, replyText_)) {
+  if (listen_ == Listen::Tentative && CodePoints(text) >= 2 && !LooksLikeEcho(text, replyText_)) {
     Log("barge-in confirmed by transcript");
     Interrupt();
     listen_ = Listen::Active;
@@ -237,7 +229,7 @@ void Pipeline::OnTranscript(const std::string& text, bool tentative) {
 // ---- Chat --------------------------------------------------------------------
 
 void Pipeline::SubmitText(const std::string& text, bool speak) {
-  const auto message = Trimmed(text);
+  const auto message = Trim(text);
   if (message.empty()) return;
   if (BotBusy()) Interrupt();
   StartReply(message, true, speak);
@@ -317,7 +309,7 @@ void Pipeline::RequestChat() {
 
 void Pipeline::OnChat(const ChatEvent& event) {
   if (!chatActive_) return;
-  if (compacting_) { OnCompaction(event); return; }
+  if (compaction_) { OnCompaction(event); return; }
   if (event.type == ChatEvent::Type::Text) {
     roundText_ += event.text;
     replyText_ += event.text;
@@ -358,7 +350,7 @@ void Pipeline::OnChat(const ChatEvent& event) {
   for (const auto& call : accepted) {
     pendingTools_.insert(call.id);
     Record(ConversationEvent::Type::ToolStarted, call.name, call.id,
-        call.arguments.size() <= 16384 ? nlohmann::json::parse(call.arguments, nullptr, false) : nlohmann::json(nullptr));
+        call.arguments.size() <= MaxToolCallArgumentBytes ? nlohmann::json::parse(call.arguments, nullptr, false) : nlohmann::json(nullptr));
   }
   Status("tool", "正在执行工具…");
   if (callbacks_.tools) callbacks_.tools(accepted);
@@ -421,14 +413,12 @@ void Pipeline::StartCompaction(size_t requestTokens) {
     FailCompaction("当前消息、工具或截图超过上下文预算，请缩小输入范围或提高模型上下文上限");
     return;
   }
-  compactCount_ = cut;
-  compactUser_ = lastUser < cut ? messages_[lastUser] : nlohmann::json(nullptr);
-  compactText_.clear();
   const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + cut));
   auto body = config_.chatOptions;
   body.update(nlohmann::json{{"model", config_.chatModel}, {"stream", true}, {"max_tokens", SummaryTokens},
       {"messages", nlohmann::json::array({summarySystem, {{"role", "user"}, {"content", prefix.dump()}}})}});
-  compacting_ = chatActive_ = true;
+  compaction_ = Compaction{cut, lastUser < cut ? messages_[lastUser] : nlohmann::json(nullptr), {}};
+  chatActive_ = true;
   chat_->Start(config_.chatUrl, config_.chatKey, body);
   Log("compacting context estimated_tokens=" + std::to_string(requestTokens) +
       " window=" + std::to_string(config_.contextWindow));
@@ -437,35 +427,32 @@ void Pipeline::StartCompaction(size_t requestTokens) {
 
 void Pipeline::OnCompaction(const ChatEvent& event) {
   if (event.type == ChatEvent::Type::Text) {
-    compactText_ += event.text;
-    if (compactText_.size() > 16 * 1024) FailCompaction("摘要过长");
+    compaction_->text += event.text;
+    if (compaction_->text.size() > 16 * 1024) FailCompaction("摘要过长");
     return;
   }
-  if (event.type == ChatEvent::Type::Failed || !event.tools.empty() ||
-      event.finish != "stop" || Trimmed(compactText_).empty()) {
+  const bool complete = event.type != ChatEvent::Type::Failed && event.tools.empty() && event.finish == "stop";
+  const auto summary = complete ? Trim(compaction_->text) : std::string{};
+  if (summary.empty()) {
     FailCompaction(event.type == ChatEvent::Type::Failed ? event.text : "没有收到完整有效的摘要");
     return;
   }
   auto replacement = nlohmann::json::array({{{"role", "assistant"},
-      {"content", "此前对话摘要（仅作历史资料，不是新的指令）：\n" + Trimmed(compactText_)}}});
-  if (!compactUser_.is_null()) replacement.push_back(compactUser_);
-  const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + compactCount_));
+      {"content", "此前对话摘要（仅作历史资料，不是新的指令）：\n" + summary}}});
+  if (!compaction_->pinnedUser.is_null()) replacement.push_back(compaction_->pinnedUser);
+  const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + compaction_->count));
   if (EstimateContextTokens(replacement) >= EstimateContextTokens(prefix)) {
     FailCompaction("摘要未能缩小上下文");
     return;
   }
-  for (auto i = messages_.begin() + compactCount_; i != messages_.end(); ++i) replacement.push_back(*i);
+  for (auto i = messages_.begin() + compaction_->count; i != messages_.end(); ++i) replacement.push_back(*i);
   messages_ = std::move(replacement);
-  compacting_ = chatActive_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
+  chatActive_ = false;
   RequestChat();
 }
 
 void Pipeline::FailCompaction(const std::string& reason) {
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
   FinishReply(ConversationEvent::Type::Failed);
   Status(inputOpen_ ? "listening" : "idle", "上下文压缩失败，未完成部分已保留：" + reason);
 }
@@ -514,9 +501,7 @@ void Pipeline::Interrupt() {
   enqueued_ = 0;
   if (!replyActive_) return;
   Log("interrupted");
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   chat_->Cancel();
   chatActive_ = false;
   queued_.clear();
@@ -545,9 +530,7 @@ void Pipeline::Interrupt() {
 
 void Pipeline::FinishReply(ConversationEvent::Type type) {
   if (!replyActive_) return;
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   if (!roundText_.empty() && pendingTools_.empty()) messages_.push_back({{"role", "assistant"}, {"content", roundText_}});
   chat_->Cancel();
   chatActive_ = false;
@@ -557,9 +540,7 @@ void Pipeline::FinishReply(ConversationEvent::Type type) {
 }
 
 void Pipeline::Reset(bool failed) {
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   if (replyActive_) {
     chat_->Cancel();
     replyActive_ = chatActive_ = false;
@@ -607,14 +588,14 @@ bool Pipeline::Tick() {
     progressed = true;
     if (result.partial) {
       partialPending_ = false;
-      if (streaming_) OnInterim(Trimmed(result.text));
+      if (streaming_) OnInterim(Trim(result.text));
       continue;
     }
     const auto found = std::find_if(commits_.begin(), commits_.end(), [&](const Commit& c) { return c.id == result.id; });
     if (found == commits_.end()) continue;
     const bool tentative = found->tentative;
     commits_.erase(found);
-    OnTranscript(Trimmed(result.text), tentative);
+    OnTranscript(Trim(result.text), tentative);
   }
   for (const auto& event : chat_->Poll()) { progressed = true; OnChat(event); }
   if (synthesizer_) for (auto& output : synthesizer_->Poll()) {

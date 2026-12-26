@@ -20,7 +20,7 @@
 #endif
 #include <atomic>
 #include <condition_variable>
-
+#include <memory>
 #include <string>
 
 #include "AudioManager.hpp"
@@ -31,6 +31,7 @@
 
 class LAppView;
 class LAppTextureManager;
+class PanelServer;
 
 /**
  * @brief   アプリケーションクラス。
@@ -121,7 +122,7 @@ class LAppDelegate {
 
   void SetIsSetting(bool s) { _isSetting = s; }
 
-  UserStateManager *GetUserStateManager() { return _us; }
+  UserStateManager *GetUserStateManager() { return _us.get(); }
 
   float GetScale() { return _scale; }
   void SetScale(float s) { _scale = s; }
@@ -193,10 +194,26 @@ class LAppDelegate {
    */
   ~LAppDelegate();
 
+  void LoadSettings();
+  bool InitializeGlfw();
+  bool CreateGlfwWindow();
+  void InitializeNativeWindow();
+  bool InitializeRendering();
+  void RegisterWindowCallbacks();
+#ifdef _WIN32
+  void InitializeTrayIcon();
+  void ApplyGreenWindowStyle();
+#endif
+
   /**
    * @brief   Cubism SDK の初期化
    */
   void InitializeCubism();
+
+  void StartPanelServices();
+  void StopPanelServices();
+
+  void RenderFrame(bool noskip);
 
   /**
    * @brief   CreateShader内部関数 エラーチェック
@@ -216,7 +233,7 @@ class LAppDelegate {
   LAppView *_view;                             ///< View情報
 #ifdef _WIN32
   HWND _setHwnd;
-  HWND _mainHwnd;
+  HWND _mainHwnd = nullptr;
 #endif
   bool _captured;  ///< クリックしているか
   bool _menu_captured = false;
@@ -231,12 +248,12 @@ class LAppDelegate {
   int _mWidth, _mHeight;
   std::vector<std::string> _followlist;
   AudioManager *_au;
-  UserStateManager *_us;
+  PanelServer *_panelServer = nullptr;  // Non-owning, set while the server is started.
+  std::unique_ptr<GamePanel> _panel;
+  std::unique_ptr<UserStateManager> _us;
 #ifdef _WIN32
   NOTIFYICONDATA nid;
 #endif
-
-  GamePanel *_panel = nullptr;
 
   LAppTextureManager *_textureManager;  ///< テクスチャマネージャー
 

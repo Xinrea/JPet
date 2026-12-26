@@ -1,14 +1,19 @@
+#include "AudioFiles.hpp"
 #include "AudioSettings.hpp"
 #include "DisplayScale.hpp"
 #include "VoiceTools.hpp"
 #include "VoiceBilibili.hpp"
+#include "BilibiliDynamic.hpp"
 #include "VoiceSettingsQueue.hpp"
 #include <chrono>
 #include <atomic>
+#include <climits>
 #include <future>
 #include <iostream>
 #include <map>
+#include <random>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 using nlohmann::json;
@@ -21,10 +26,26 @@ int main() {
     Check(DisplayScale::FromConfig(0) == 1 && DisplayScale::FromConfig(-1) == 1 &&
           DisplayScale::FromConfig(4) == 1 && DisplayScale::FromConfig(1.25f) == 1.25f,
           "invalid saved scales recover to a usable window size");
-    const auto definitions = Voice::ToolDefinitions();
-    Check(definitions.size() == 15, "focused queries and action tools registered within relay limit");
-    for (const auto& definition : definitions) Check(definition["type"] == "function" &&
-      definition["function"]["parameters"]["additionalProperties"] == false, "nested Qwen schema with closed arguments");
+    static_assert(std::is_same_v<decltype(Voice::ToolDefinitions()), const json&>);
+    const auto& definitions = Voice::ToolDefinitions();
+    const json names = {"view_desktop", "get_game_profile", "get_game_clothes", "get_task_catalog",
+      "get_current_task", "get_task_queue", "get_task_history", "get_game_achievements", "get_game_statistics",
+      "game_action", "jpet_settings", "web_search", "web_fetch", "bilibili", "open_url"};
+    Check(definitions.size() == names.size(), "focused queries and action tools registered within relay limit");
+    for (size_t i = 0; i < definitions.size(); ++i) {
+      const auto& function = definitions.at(i).at("function");
+      const auto& parameters = function.at("parameters");
+      Check(function.at("name") == names[i], "stable tool order");
+      Check(definitions[i].at("type") == "function" && function.at("description").is_string() &&
+        parameters.at("type") == "object" && parameters.at("properties").is_object() &&
+        parameters.at("required").is_array() && parameters.at("additionalProperties") == false,
+        "nested Qwen schema with closed arguments");
+    }
+    auto filtered = Voice::ToolDefinitions();
+    filtered.erase(filtered.begin());
+    const auto& full = Voice::ToolDefinitions();
+    Check(&full == &definitions && full.size() == names.size() && full.front().at("function").at("name") == "view_desktop" &&
+      filtered.size() + 1 == full.size(), "removing view_desktop from a copy leaves the shared schema intact");
     const std::map<std::string, WatchTarget> watchTargets = {
       {"123", {"123", "room-id", "中文名称", "private room title"}},
       {"456", {"456", "", "中文名称", ""}},
@@ -69,7 +90,17 @@ int main() {
       json{{"action", "set_shortcut"}, {"direction", "right"}, {"shortcut_type", "settings"}},
       json{{"action", "set_shortcut"}, {"direction", "down"}, {"shortcut_type", "application"}, {"target", "/Applications/JPet.app"}},
       json{{"action", "set_shortcut"}, {"direction", "left"}, {"shortcut_type", "folder"}, {"target", "C:\\Users\\Test"}}
-    }) Check(run("jpet_settings", request)["ok"] == true, "daily settings and local notification/shortcut actions accepted");
+    }) {
+      Check(run("jpet_settings", request)["ok"] == true, "daily settings and local notification/shortcut actions accepted");
+      if (request["action"] == "update") {
+        Check(last == request, "explicit settings update forwards the original patch");
+        const int beforeInference = settingsCalls;
+        auto inferred = request;
+        inferred.erase("section");
+        Check(run("jpet_settings", inferred)["ok"] == true && settingsCalls == beforeInference + 1 && last == request,
+          "omitting the section dispatches the same update for every writable section");
+      }
+    }
     Check(run("jpet_settings", {{"action", "set_shortcut"}, {"direction", "up"}, {"shortcut_type", "website"}, {"target", " HTTPS://example.com/a%2Fb?sig=x%2Fy "}})["ok"] == true &&
       last["target"] == "https://example.com/a%2Fb?sig=x%2Fy", "website shortcuts use the URL validator without rewriting query strings");
     Check(run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}}}})["ok"] == true && last["section"] == "audio" &&
@@ -92,10 +123,46 @@ int main() {
       try { json{{"volume", 20}, {"mute", false}}.get<AudioSettings>(); } catch (const json::exception&) { rejected = true; }
       Check(rejected, "panel audio updates must send every field");
     }
-    const auto mixed = run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}, {"tail", true}}}});
-    Check(mixed["code"] == "invalid_arguments" && mixed["error"].get<std::string>().find("section") != std::string::npos,
-      "fields from several sections ask for separate calls");
+    {
+      using Mode = AudioFiles::IndexMode;
+      AudioFiles files;
+      files.Append({L"", L"S.mp3", L"I.mp3", L"R.mp3", L"t_head.mp3", L"other.mp3"});
+      std::mt19937 random(123);
+      auto expected = random;
+      Check(!files.Indexed(AudioType::START, 0, Mode::Windows) &&
+            !files.Indexed(AudioType::IDLE, INT_MIN, Mode::MacOS) &&
+            !files.Random(AudioType::CLICK, random) && random == expected,
+            "unknown and uppercase prefixes leave no selection and consume no random draw");
+
+      files.Append({L"s3.mp3", L"i2.mp3", L"s1.mp3", L"r1.mp3", L"s2.mp3", L"i1.mp3"});
+      Check(files.Indexed(AudioType::START, 3, Mode::MacOS) == L"resources/audios/s3.mp3" &&
+            files.Indexed(AudioType::IDLE, 3, Mode::Windows) == L"resources/audios/i1.mp3" &&
+            files.Indexed(AudioType::CLICK, 0, Mode::MacOS) == L"resources/audios/r1.mp3",
+            "each prefix wraps in ListFolder order and resolves under the audio directory");
+      Check(files.Indexed(AudioType::START, -1, Mode::Windows) == L"resources/audios/s3.mp3" &&
+            files.Indexed(AudioType::START, INT_MIN, Mode::Windows) == L"resources/audios/s2.mp3",
+            "Windows converts negative indices to size_t before modulo");
+      Check(files.Indexed(AudioType::START, -1, Mode::MacOS) == L"resources/audios/s2.mp3" &&
+            files.Indexed(AudioType::START, INT_MIN, Mode::MacOS) == L"resources/audios/s1.mp3",
+            "macOS wraps negative indices from the end without overflowing");
+      const auto index = std::uniform_int_distribution<std::size_t>(0, 2)(expected);
+      Check(files.Random(AudioType::START, random) ==
+            files.Indexed(AudioType::START, static_cast<int>(index), Mode::MacOS) && random == expected,
+            "macOS draws uniformly from the selected group with its existing engine");
+    }
     const int beforeBadSettings = settingsCalls;
+    const auto mixed = run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}, {"tail", true}}}});
+    Check(mixed["code"] == "invalid_arguments" && mixed["error"] == "一次update只能修改一个section的字段，请拆分调用并指定section",
+      "fields from several sections ask for separate calls");
+    const auto readOnly = run("jpet_settings", {{"action", "update"}, {"section", "clothes"}, {"settings", {{"mute", true}}}});
+    Check(readOnly["code"] == "invalid_arguments" &&
+      readOnly["error"] == R"(section 必须为 ["audio","display","interaction","notifications","appearance"] 中的一项)",
+      "explicit read-only section lists writable choices instead of inferring from the patch");
+    const auto mismatch = run("jpet_settings", {{"action", "update"}, {"section", "display"}, {"settings", {{"mute", true}}}});
+    Check(mismatch["code"] == "invalid_arguments" && mismatch["error"] == R"(display 只允许字段 ["scale","green","limit"])",
+      "explicit section rejects fields belonging to a different section");
+    Check(run("jpet_settings", {{"action", "update"}, {"settings", {{"mute", 1}}}}) ==
+      json{{"ok", false}, {"error", "设置开关必须为true或false"}}, "invalid switch remains a plain failure");
     for (const auto& request : {
       json{{"action", "get"}, {"section", "voice"}}, json{{"action", "get"}, {"section", "account"}},
       json{{"action", "get"}, {"api_key", "secret"}}, json{{"action", "logout"}},
@@ -214,6 +281,13 @@ int main() {
     };
     for (const auto& [tool, section] : queriesByTool)
       Check(run(tool, json::object())["ok"] == true && last["section"] == section, "query dispatch selects only its own content");
+    auto padded = Call("get_game_profile", json::object());
+    padded.arguments.resize(16 * 1024, ' ');
+    Check(Voice::ExecuteTool(padded, dependencies)["ok"] == true, "16 KiB of tool arguments is accepted");
+    const int beforeOversize = queries;
+    padded.arguments += ' ';
+    Check(Voice::ExecuteTool(padded, dependencies) == json{{"ok", false}, {"error", "工具参数过长"}} && queries == beforeOversize,
+          "one extra byte rejects valid JSON before dispatch");
     for (const auto* tool : {"get_task_catalog", "get_task_history", "get_game_achievements"}) {
       Check(run(tool, {{"offset", 5}, {"limit", 10}})["ok"] == true && last["offset"] == 5 && last["limit"] == 10, "pagination passed to adapter");
       Check(run(tool, {{"limit", 11}})["ok"] == false && run(tool, {{"offset", -1}})["ok"] == false, "pagination bounds checked before read");
@@ -510,6 +584,36 @@ int main() {
       const auto comments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}, {"limit", 10}}, "");
       Check(comments["ok"] == true && comments.dump().size() < 16000 && requested("oid=80433022") && requested("sort=1") &&
         (comments["results"].size() == 10 || comments.contains("notice")), "comments resolve aid and stay within the result budget");
+      Check(comments["page"] == 1 && comments["total"] == 30 && comments["has_more"] == true,
+        "server-paged comments report the API total and has_more");
+      const auto lastComments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}, {"page", 3}, {"limit", 10}}, "");
+      Check(lastComments["page"] == 3 && lastComments["total"] == 30 && lastComments["has_more"] == false && requested("pn=3"),
+        "comments compute has_more from page * limit against the API total");
+      routes[api + "/x/v2/reply"] = ok({{"code", 0}, {"data", {{"replies", replies}, {"page", {{}}}}}});
+      const auto untotaledComments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}}, "");
+      Check(untotaledComments["ok"] == true && untotaledComments["page"] == 1 && !untotaledComments.contains("total") &&
+        !untotaledComments.contains("has_more"), "comments without an API total keep only page");
+
+      routes[api + "/x/space/arc/list"] = ok({{"code", 0}, {"data", {{"archives", videos},
+        {"page", {{"count", 11}, {"pn", 2}, {"ps", 5}}}}}});
+      urls.clear();
+      const auto uploads = bili({{"action", "user_videos"}, {"mid", 9}, {"page", 2}, {"limit", 5}}, "");
+      Check(uploads["results"].size() == 3 && uploads["results"][0]["title"] == "视频0" && uploads["page"] == 2 &&
+        uploads["total"] == 11 && uploads["has_more"] == true && requested("mid=9") && requested("pn=2") && requested("ps=5"),
+        "server-paged uploads report page, total and has_more from data.page.count");
+      const auto lastUploads = bili({{"action", "user_videos"}, {"mid", 9}, {"page", 3}, {"limit", 5}}, "");
+      Check(lastUploads["page"] == 3 && lastUploads["total"] == 11 && lastUploads["has_more"] == false,
+        "uploads past the last full page have no more results");
+      for (const auto& pageInfo : {json(), json::object(), json{{"count", "11"}}, json{{"count", 11.5}}}) {
+        auto data = json{{"archives", videos}};
+        if (!pageInfo.is_null()) data["page"] = pageInfo;
+        routes[api + "/x/space/arc/list"] = ok({{"code", 0}, {"data", data}});
+        urls.clear();
+        const auto untotaled = bili({{"action", "user_videos"}, {"mid", 9}}, "");
+        Check(untotaled["ok"] == true && untotaled["results"].size() == 3 && untotaled["page"] == 1 &&
+          !untotaled.contains("total") && !untotaled.contains("has_more") && requested("mid=9") && requested("pn=1") &&
+          requested("ps=5"), "uploads with a missing page, missing total or non-integer total keep only page");
+      }
 
       routes[live + "/room/v1/Room/room_init"] = ok({{"code", 0}, {"data", {{"room_id", 1024}, {"uid", 2}}}});
       routes[live + "/room/v1/Room/get_status_info_by_uids"] = ok({{"code", 0}, {"data", {{"2", {{"room_id", 1024}, {"uid", 2}, {"uname", "碧诗"},
@@ -546,6 +650,97 @@ int main() {
         {"video", {{"title", "标题"}, {"bvid", "BV1GJ411x7h7"}, {"url", "https://www.bilibili.com/video/BV1GJ411x7h7"}}}, {"url", "https://t.bilibili.com/1245284537985925159"}},
         "dynamics reuse the notifier's text extraction and keep 19-digit IDs");
 
+      {
+        using BilibiliDynamic::LatestNonLivePublishedAt;
+        json live = post;
+        live["type"] = "DYNAMIC_TYPE_LIVE";
+        live["modules"]["module_author"]["pub_ts"] = 1700000002;
+        json recommendation = post;
+        recommendation["modules"]["module_dynamic"]["major"]["type"] = "MAJOR_TYPE_LIVE_RCMD";
+        recommendation["modules"]["module_author"]["pub_ts"] = 1700000001;
+        json noId;
+        noId["modules"]["module_author"]["pub_ts"] = "1700000000999";
+        const auto items = json::array({live, post, noId, recommendation});
+        Check(LatestNonLivePublishedAt(items, 0) == 1700000000,
+              "latest non-live timestamp counts ID-less posts and truncates milliseconds");
+        Check(LatestNonLivePublishedAt(json::array({post}), 1699989999) == 1699990000,
+              "a newer timestamp in seconds advances the previous time");
+        Check(LatestNonLivePublishedAt(items, 1700000003) == 1700000003 &&
+              LatestNonLivePublishedAt(json::array(), 1700000003) == 1700000003,
+              "older and empty feeds never move the timestamp backwards");
+        json invalid;
+        invalid["modules"]["module_author"]["pub_ts"] = "invalid";
+        const auto skipped = json::array({live, recommendation, invalid, json::object()});
+        Check(LatestNonLivePublishedAt(skipped, 0) == 0,
+              "live items and invalid or missing timestamps leave the initial time at zero");
+      }
+
+      {
+        using namespace BilibiliDynamic;
+        // Fixed, expired deadlines let MarkSuccess clear the streak without sleeping.
+        const auto http = HandleFeedResponse({412, R"({"code":-412})", {}}, 1000);
+        Check(http.status == FeedStatus::RateLimited && http.cooldown == 180 &&
+              RiskFailures() == 1 && IsRateLimited(1179) && !IsRateLimited(1180),
+              "HTTP 412 takes precedence over the body and counts once");
+        Check(HandleFeedResponse({0, "bad", "timeout"}, 1180).status == FeedStatus::TransportError &&
+              HandleFeedResponse({503, R"({"code":0})", {}}, 1180).status == FeedStatus::HttpError,
+              "transport and HTTP errors never parse the body");
+        bool parseFailed = false;
+        try {
+          HandleFeedResponse({200, "bad", {}}, 1180);
+        } catch (const json::parse_error&) {
+          parseFailed = true;
+        }
+        Check(parseFailed, "invalid JSON reaches each caller's parse-error log");
+        const auto status = [](const char* body) {
+          return HandleFeedResponse({200, body, {}}, 1180).status;
+        };
+        Check(status(R"({"code":-403})") == FeedStatus::InvalidWbi &&
+              status(R"({"code":-352})") == FeedStatus::InvalidWbi &&
+              status(R"({"code":403})") == FeedStatus::BusinessError &&
+              status(R"({"code":-101})") == FeedStatus::BusinessError,
+              "only -403 and -352 invalidate WBI");
+        Check(status("{}") == FeedStatus::BusinessError &&
+              status(R"({"code":"0"})") == FeedStatus::BusinessError &&
+              RiskFailures() == 1 && RiskRetryAt() == 1180,
+              "ordinary failures and non-integer codes leave risk state unchanged");
+        const auto positive = HandleFeedResponse({200, R"({"code":412})", "fallback"}, 1180);
+        const auto negative = HandleFeedResponse({200, R"({"code":-412})", {}}, 1780);
+        Check(positive.status == FeedStatus::RateLimited && positive.cooldown == 600 &&
+              negative.status == FeedStatus::RateLimited && negative.cooldown == 1800 &&
+              RiskFailures() == 3 && RiskRetryAt() == 3580,
+              "both business 412 signs advance the shared cooldown exactly once");
+        Check(HandleFeedResponse({200, R"({"code":0})", {}}, 3580).status == FeedStatus::MissingItems &&
+              RiskFailures() == 0 && RiskRetryAt() == 0,
+              "code zero clears expired risk even without data.items");
+        Check(status(R"({"code":0,"data":{"items":{}}})") == FeedStatus::MissingItems &&
+              status(R"({"code":0,"data":{"items":[]}})") == FeedStatus::Ok,
+              "items must be an array but can be empty");
+        const auto feed = HandleFeedResponse(
+            {200, R"({"code":0,"data":{"items":[{"id":42}]}})", "fallback"}, 3580);
+        Check(feed.status == FeedStatus::Ok && ExtractDynamicId(feed.items.at(0)) == "42",
+              "a successful fallback owns its items beyond the response lifetime");
+      }
+
+      {
+        // Shared dynamic feed transport helpers stay offline: header lookup and
+        // the cpr fallback header derivation from the httplib headers.
+        const auto dynamicHeaders = BilibiliDynamic::BuildHeaders(
+            "SESSDATA=abc", "TestAgent/1.0", "42", "buvid3");
+        Check(BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie") ==
+                  BilibiliDynamic::HeaderValue(dynamicHeaders, "cookie") &&
+                  BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie").find("SESSDATA=abc") != std::string::npos,
+              "header lookup is case-insensitive like httplib");
+        Check(BilibiliDynamic::HeaderValue(dynamicHeaders, "X-Missing").empty(),
+              "missing request headers resolve to an empty value");
+        const auto fallbackHeaders = BilibiliDynamic::BuildFallbackHeaders(dynamicHeaders);
+        Check(fallbackHeaders.at("Cookie") == BilibiliDynamic::HeaderValue(dynamicHeaders, "Cookie") &&
+                  fallbackHeaders.at("User-Agent") == "TestAgent/1.0" &&
+                  fallbackHeaders.at("Referer") == "https://space.bilibili.com/42/dynamic" &&
+                  fallbackHeaders.at("Accept") == "application/json, text/plain, */*",
+              "cpr fallback reuses the dynamic request headers without querying missing keys");
+      }
+
       routes[api + "/pgc/web/timeline"] = ok({{"code", 0}, {"result", {{{"date", "10-24"}, {"day_of_week", 6}, {"is_today", 1}, {"episodes", {
         {{"title", "已更新"}, {"pub_index", "第4话"}, {"published", 1}, {"episode_id", 7065884}}, {{"title", "待更新"}, {"published", 0}, {"episode_id", 0}}}}}}}});
       const auto timeline = bili({{"action", "bangumi_timeline"}}, "");
@@ -557,6 +752,13 @@ int main() {
       urls.clear();
       Check(bili({{"action", "favorites"}})["results"][0] == json{{"folder_id", 5542}, {"title", "默认收藏夹"}, {"count", 8}} && requested("up_mid=42"),
         "favorites list the JPet account's folders");
+
+      routes[api + "/x/relation/followings"] = ok({{"code", 0}, {"data", {{"list", {{{"mid", 7}, {"uname", "关注"}}}}, {"total", 6}}}});
+      urls.clear();
+      const auto followings = bili({{"action", "followings"}, {"page", 2}, {"limit", 5}});
+      Check(followings["results"].size() == 1 && followings["results"][0]["name"] == "关注" && followings["page"] == 2 &&
+        followings["total"] == 6 && followings["has_more"] == false && requested("vmid=42") && requested("pn=2") && requested("ps=5"),
+        "server-paged followings report page, total and has_more from data.total");
 
       routes[api + "/x/msgfeed/unread"] = ok({{"code", 0}, {"data", {{"reply", 2}, {"at", 1}, {"like", 0}, {"sys_msg", 3}, {"up", 0}}}});
       routes["https://api.vc.bilibili.com/"] = {{}, 412, ""};

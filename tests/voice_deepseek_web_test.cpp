@@ -61,8 +61,17 @@ int main() {
     const auto emoji = Repeat("😀", 128);
     Check(Voice::ParseDeepSeekSearch({{"results", json::array()}}, chinese, 5)["ok"] == true, "128 Chinese characters accepted");
     Check(Voice::ParseDeepSeekSearch({{"results", json::array()}}, emoji, 5)["ok"] == true, "128 four-byte characters accepted");
-    for (const auto& query : {std::string{}, chinese + "中", emoji + "a", std::string("\xc0\xaf"), std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80")})
+    for (const auto& query : {std::string{}, chinese + "中", emoji + "a", std::string("\xc0\xaf"), std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80"),
+                              std::string("a\xe4\xb8"), std::string("\x80"), std::string("\xe0\x80\xaf")})
       Error(Voice::ParseDeepSeekSearch({{"results", json::array()}}, query, 5), "invalid UTF-8 or character count");
+    // Truncation must end on a character boundary for 2-, 3- and 4-byte text.
+    for (const auto* unit : {"\xc2\xa9", "\xe4\xb8\xad", "\xf0\x9f\x98\x80"}) {
+      result = Voice::ParseDeepSeekFetch({{"title", "T"}, {"content", "ab" + Repeat(unit, 5000)}},
+                                         "https://example.com/article");
+      Check(result["ok"] == true && result["truncated"] == true &&
+            !json::parse(result.dump(), nullptr, false).is_discarded() &&
+            result["content"].get<std::string>().size() <= 8000, "UTF-8 content cap boundary");
+    }
     json entries = json::array();
     for (int i = 0; i < 10; ++i) {
       entry = Entry("https://example.com/" + std::to_string(i));

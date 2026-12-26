@@ -52,43 +52,28 @@ void BuffManager::Update() {
 
 void BuffManager::updateDynamic(const httplib::Headers& headers) {
   const time_t now = time(nullptr);
-  is_dynamic_ =
-      latest_dynamic_ > 0 && latest_dynamic_ <= now &&
-      now - latest_dynamic_ <= 4 * 60 * 60;
+  const auto dynamic_buff_active = [this, now]() {
+    return latest_dynamic_ > 0 && latest_dynamic_ <= now &&
+           now - latest_dynamic_ <= 4 * 60 * 60;
+  };
+  is_dynamic_ = dynamic_buff_active();
   if (now < dynamic_retry_at_ || BilibiliDynamic::IsRateLimited(now)) {
     return;
   }
 
-  httplib::SSLClient dynamic_cli("api.bilibili.com", 443);
-  dynamic_cli.set_connection_timeout(std::chrono::seconds(1));
-  dynamic_cli.set_read_timeout(std::chrono::seconds(5));
-  dynamic_cli.set_write_timeout(std::chrono::seconds(5));
   const auto schedule_retry = [&](int seconds) {
     dynamic_retry_at_ = now + seconds;
   };
 
-  const auto dynamic_headers =
-      BilibiliDynamic::BuildHeaders(
-          headers.find("cookie") == headers.end()
-              ? ""
-              : headers.find("cookie")->second,
-          headers.find("User-Agent") == headers.end()
-              ? ""
-              : headers.find("User-Agent")->second,
-          "61639371",
-          BilibiliDynamic::FetchBuvid3(
-              headers.find("User-Agent") == headers.end()
-                  ? ""
-                  : headers.find("User-Agent")->second));
+  const auto cookie = BilibiliDynamic::HeaderValue(headers, "cookie");
+  const auto user_agent = BilibiliDynamic::HeaderValue(headers, "User-Agent");
+  const auto dynamic_headers = BilibiliDynamic::BuildHeaders(
+      cookie, user_agent, "61639371",
+      BilibiliDynamic::FetchBuvid3(user_agent));
   try {
     if (!wbi_config_) {
-      wbi_config_ = BilibiliDynamic::FetchWbiConfig(
-          headers.find("cookie") == headers.end()
-              ? ""
-              : headers.find("cookie")->second,
-          headers.find("User-Agent") == headers.end()
-              ? ""
-              : headers.find("User-Agent")->second);
+      wbi_config_ =
+          BilibiliDynamic::FetchWbiConfig(cookie, user_agent);
     }
   } catch (const std::exception& e) {
     schedule_retry(120);
@@ -106,90 +91,32 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
                       "[BuffManager]Build dynamic request failed %s", e.what());
     return;
   }
-  int response_status = 0;
-  std::string response_body;
-  auto response = dynamic_cli.Get(request_path.c_str(), dynamic_headers);
-  if (response) {
-    response_status = response->status;
-    response_body = response->body;
-  } else {
-    const auto fallback = cpr::Get(
-        cpr::Url{"https://api.bilibili.com" + request_path},
-        cpr::Header{{"Cookie", dynamic_headers.find("Cookie")->second},
-                    {"User-Agent", dynamic_headers.find("User-Agent")->second},
-                    {"Referer", dynamic_headers.find("Referer")->second},
-                    {"Accept", "application/json, text/plain, */*"}},
-        cpr::Timeout{5000});
-    response_status = static_cast<int>(fallback.status_code);
-    response_body = fallback.text;
-  }
-  if (response_status == 0) {
-    schedule_retry(120);
-    LAppPal::PrintLog(
-        LogLevel::Warn,
-        "[BuffManager]Fetch dynamic failed transport error=%s",
-        httplib::to_string(response.error()).c_str());
-    return;
-  }
-  if (response_status == 412) {
-    const auto cooldown = BilibiliDynamic::MarkRateLimited(now);
-    schedule_retry(cooldown);
-    LAppPal::PrintLog(
-        LogLevel::Warn,
-        "[BuffManager]Dynamic API rate limited with HTTP 412, retry in %ds",
-        cooldown);
-    return;
-  }
-  if (response_status != 200) {
-    schedule_retry(120);
-    LAppPal::PrintLog("[BuffManager]Fetch dynamic failed HTTP %d",
-                      response_status);
-    return;
-  }
-
+  const auto response =
+      BilibiliDynamic::FetchDynamicFeed(request_path, dynamic_headers);
   try {
-    const auto json = nlohmann::json::parse(response_body);
-    const int code = BilibiliDynamic::BusinessCode(json);
-    if (code == 412 || code == -412) {
-      const auto cooldown = BilibiliDynamic::MarkRateLimited(now);
-      schedule_retry(cooldown);
-      LAppPal::PrintLog(
-          LogLevel::Warn,
-          "[BuffManager]Dynamic API rate limited with code %d, retry in %ds",
-          code, cooldown);
-      return;
-    }
-    if (code != 0) {
-      if (code == -403 || code == -352) {
-        wbi_config_.reset();
+    using BilibiliDynamic::FeedStatus;
+    const auto feed = BilibiliDynamic::HandleFeedResponse(response, now);
+    schedule_retry(feed.status == FeedStatus::RateLimited ? feed.cooldown : 120);
+    if (feed.status != FeedStatus::Ok) {
+      const auto* message = feed.message.c_str();
+      if (feed.status == FeedStatus::TransportError) {
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s transport error=%s",
+                          message, response.transport_error.c_str());
+      } else if (feed.status == FeedStatus::RateLimited) {
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s, retry in %ds",
+                          message, feed.cooldown);
+      } else if (feed.status == FeedStatus::HttpError) {
+        LAppPal::PrintLog("[BuffManager]%s", message);
+      } else {
+        if (feed.status == FeedStatus::InvalidWbi) wbi_config_.reset();
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s", message);
       }
-      schedule_retry(120);
-      LAppPal::PrintLog(LogLevel::Warn,
-                        "[BuffManager]Fetch dynamic failed code %d", code);
       return;
     }
 
-    BilibiliDynamic::MarkSuccess();
-    const auto* items = BilibiliDynamic::Items(json);
-    if (items == nullptr) {
-      schedule_retry(120);
-      LAppPal::PrintLog(
-          LogLevel::Warn,
-          "[BuffManager]Dynamic response has no data.items array");
-      return;
-    }
-
-    schedule_retry(120);
-    for (const auto& item : *items) {
-      if (BilibiliDynamic::IsLive(item)) {
-        continue;
-      }
-      latest_dynamic_ =
-          std::max(latest_dynamic_, BilibiliDynamic::ExtractPublishedAt(item));
-    }
-    is_dynamic_ =
-        latest_dynamic_ > 0 && latest_dynamic_ <= now &&
-        now - latest_dynamic_ <= 4 * 60 * 60;
+    latest_dynamic_ =
+        BilibiliDynamic::LatestNonLivePublishedAt(feed.items, latest_dynamic_);
+    is_dynamic_ = dynamic_buff_active();
   } catch (const std::exception& e) {
     schedule_retry(120);
     LAppPal::PrintLog(LogLevel::Warn,

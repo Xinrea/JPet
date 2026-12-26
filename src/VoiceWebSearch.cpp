@@ -1,5 +1,6 @@
 #include "VoiceWebSearch.hpp"
 #include "VoiceToolArgs.hpp"
+#include "VoiceWebText.hpp"
 #include <curl/curl.h>
 #include <algorithm>
 #include <memory>
@@ -14,87 +15,16 @@ constexpr size_t MaxOutput = 12000;
 constexpr size_t MaxUrl = 2048;
 constexpr size_t MaxNodes = 30000;
 constexpr size_t MaxDepth = 128;
+using WebText::Lower;
+using WebText::Space;
 
-bool Space(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 bool NameChar(unsigned char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':';
 }
-std::string Lower(std::string_view s) {
-  std::string out(s);
-  for (auto& c : out) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-  return out;
-}
-bool ValidUtf8(std::string_view s) {
-  for (size_t i = 0; i < s.size();) {
-    const auto c = static_cast<unsigned char>(s[i++]);
-    if (c < 0x80) continue;
-    unsigned count = 0, cp = 0, minimum = 0;
-    if (c >= 0xc2 && c <= 0xdf) { count = 1; cp = c & 31; minimum = 0x80; }
-    else if (c >= 0xe0 && c <= 0xef) { count = 2; cp = c & 15; minimum = 0x800; }
-    else if (c >= 0xf0 && c <= 0xf4) { count = 3; cp = c & 7; minimum = 0x10000; }
-    else return false;
-    if (count > s.size() - i) return false;
-    while (count--) {
-      const auto next = static_cast<unsigned char>(s[i++]);
-      if ((next & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (next & 63);
-    }
-    if (cp < minimum || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
-  }
-  return true;
-}
 void AppendCodepoint(std::string& out, unsigned cp) {
   if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp == 0) cp = 0xfffd;
-  if (cp < 0x80) out += static_cast<char>(cp);
-  else if (cp < 0x800) {
-    out += static_cast<char>(0xc0 | (cp >> 6)); out += static_cast<char>(0x80 | (cp & 63));
-  } else if (cp < 0x10000) {
-    out += static_cast<char>(0xe0 | (cp >> 12)); out += static_cast<char>(0x80 | ((cp >> 6) & 63));
-    out += static_cast<char>(0x80 | (cp & 63));
-  } else {
-    out += static_cast<char>(0xf0 | (cp >> 18)); out += static_cast<char>(0x80 | ((cp >> 12) & 63));
-    out += static_cast<char>(0x80 | ((cp >> 6) & 63)); out += static_cast<char>(0x80 | (cp & 63));
-  }
-}
-int Hex(unsigned char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-// Decode once, not repeatedly: &amp;lt; denotes literal "&lt;", not a tag.
-std::string Entities(std::string_view s) {
-  std::string out;
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (s[i] != '&') { out += s[i]; continue; }
-    auto end = i + 1;
-    while (end < s.size() && end - i <= 32 && s[end] != ';') ++end;
-    if (end == s.size() || end - i > 32) { out += '&'; continue; }
-    const auto entity = s.substr(i + 1, end - i - 1);
-    unsigned cp = 0;
-    bool decoded = false;
-    if (!entity.empty() && entity[0] == '#') {
-      size_t pos = 1;
-      const unsigned base = pos < entity.size() && (entity[pos] == 'x' || entity[pos] == 'X') ? (++pos, 16) : 10;
-      decoded = pos < entity.size();
-      for (; decoded && pos < entity.size(); ++pos) {
-        const int digit = Hex(entity[pos]);
-        if (digit < 0 || static_cast<unsigned>(digit) >= base || cp > (0x10ffffu - digit) / base) decoded = false;
-        else cp = cp * base + digit;
-      }
-    } else {
-      static const std::pair<std::string_view, unsigned> named[] = {
-        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 160},
-        {"ndash", 0x2013}, {"mdash", 0x2014}, {"hellip", 0x2026}, {"lsquo", 0x2018},
-        {"rsquo", 0x2019}, {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"copy", 169}, {"reg", 174}
-      };
-      for (const auto& pair : named) if (entity == pair.first) { cp = pair.second; decoded = true; break; }
-    }
-    if (decoded) { AppendCodepoint(out, cp); i = end; }
-    else out += '&';
-  }
-  return out;
+  WebText::AppendUtf8(out, cp);
 }
 bool Token(std::string_view list, std::string_view token) {
   size_t i = 0;
@@ -141,16 +71,9 @@ bool Scan(const std::string& html, std::vector<Node>& nodes) {
       if (end == std::string::npos) return false;
       pos = end + 3; continue;
     }
-    const auto start = pos++;
-    bool quoted = false; char quote = 0;
-    size_t end = pos;
-    for (; end < html.size() && end - start <= 16384; ++end) {
-      const char c = html[end];
-      if (quoted) { if (c == quote) quoted = false; }
-      else if (c == '\'' || c == '"') { quote = c; quoted = true; }
-      else if (c == '>') break;
-    }
-    if (end == html.size() || end - start > 16384) return false;
+    const auto end = WebText::FindTagEnd(html, pos);
+    if (end == std::string_view::npos) return false;
+    ++pos;
     if (lower.compare(pos, 8, "!doctype") == 0) { pos = end + 1; continue; }
     const bool closing = html[pos] == '/';
     if (closing) ++pos;
@@ -183,7 +106,7 @@ bool Scan(const std::string& html, std::vector<Node>& nodes) {
         } else {
           while (pos < end && !Space(html[pos])) ++pos;
         }
-        value = Entities(std::string_view(html).substr(valueStart, pos - valueStart));
+        value = WebText::DecodeEntities(std::string_view(html).substr(valueStart, pos - valueStart), AppendCodepoint);
         if (delimiter) ++pos;
       }
       if (key == "class") node.classes = std::move(value);
@@ -231,7 +154,7 @@ bool Ad(const Node& node) {
 void TextParts(const std::vector<Node>& nodes, size_t index, std::string& out, size_t cap) {
   const auto& node = nodes[index];
   if (out.size() >= cap || Token("script style textarea", node.name)) return;
-  if (node.name == "#text") { out += Entities(node.text.substr(0, cap - out.size())); return; }
+  if (node.name == "#text") { out += WebText::DecodeEntities(node.text.substr(0, cap - out.size()), AppendCodepoint); return; }
   const bool block = Token("div p br h1 h2 h3 li", node.name);
   if (block) out += ' ';
   for (auto i = index + 1; i < node.end && out.size() < cap; i = nodes[i].end) TextParts(nodes, i, out, cap);
@@ -254,13 +177,9 @@ std::string Text(const std::vector<Node>& nodes, size_t index, size_t cap) {
   }
   // ToolArgs::PlainText would interpret decoded '<' as a tag, so retain literal
   // text here and apply the same UTF-8-boundary truncation rule directly.
-  if (out.size() > cap) {
-    auto end = cap;
-    while (end && (static_cast<unsigned char>(out[end]) & 0xc0) == 0x80) --end;
-    out.resize(end);
-  }
+  if (out.size() > cap) out.resize(WebText::Utf8PrefixLength(out, cap));
   // TextParts can itself stop inside a codepoint. Remove that partial suffix.
-  while (!out.empty() && !ValidUtf8(out)) out.pop_back();
+  while (!out.empty() && !WebText::ValidUtf8(out)) out.pop_back();
   return out;
 }
 
@@ -271,13 +190,13 @@ std::string Part(CURLU* url, CURLUPart part) {
   std::string result(value); curl_free(value); return result;
 }
 bool ValidUrl(const std::string& value, CURLU* parsed, size_t max = MaxUrl) {
-  if (value.empty() || value.size() > max || !ValidUtf8(value)) return false;
+  if (value.empty() || value.size() > max || !WebText::ValidUtf8(value)) return false;
   for (size_t i = 0; i < value.size(); ++i) {
     const auto c = static_cast<unsigned char>(value[i]);
     if (c <= 32 || c == 127 || c == '\\') return false;
     if (c == '%') {
-      if (i + 2 >= value.size() || Hex(value[i + 1]) < 0 || Hex(value[i + 2]) < 0) return false;
-      const auto decoded = Hex(value[i + 1]) * 16 + Hex(value[i + 2]);
+      if (i + 2 >= value.size() || WebText::Hex(value[i + 1]) < 0 || WebText::Hex(value[i + 2]) < 0) return false;
+      const auto decoded = WebText::Hex(value[i + 1]) * 16 + WebText::Hex(value[i + 2]);
       if (decoded < 32 || decoded == 127) return false;
       i += 2;
     }
@@ -324,8 +243,8 @@ std::string Destination(std::string href) {
   for (size_t i = 0; i < encoded.size(); ++i) {
     if (encoded[i] != '%') target += encoded[i];  // '+' is not a space in a destination URL.
     else {
-      if (i + 2 >= encoded.size() || Hex(encoded[i + 1]) < 0 || Hex(encoded[i + 2]) < 0) return {};
-      target += static_cast<char>(Hex(encoded[i + 1]) * 16 + Hex(encoded[i + 2])); i += 2;
+      if (i + 2 >= encoded.size() || WebText::Hex(encoded[i + 1]) < 0 || WebText::Hex(encoded[i + 2]) < 0) return {};
+      target += static_cast<char>(WebText::Hex(encoded[i + 1]) * 16 + WebText::Hex(encoded[i + 2])); i += 2;
     }
   }
   Url destination(curl_url(), curl_url_cleanup);
@@ -339,8 +258,8 @@ std::string Destination(std::string href) {
 
 nlohmann::json ParseDuckDuckGoSearch(const std::string& html, const std::string& query, size_t limit) {
   if (html.size() > MaxHtml) return ToolArgs::Fail("搜索页面过大，无法安全解析");
-  if (query.size() > 1024 || !ValidUtf8(query)) return ToolArgs::Fail("搜索关键词过长或不是有效的 UTF-8 文本");
-  if (!ValidUtf8(html)) return ToolArgs::Fail("搜索页面不是有效的 UTF-8 文本");
+  if (query.size() > 1024 || !WebText::ValidUtf8(query)) return ToolArgs::Fail("搜索关键词过长或不是有效的 UTF-8 文本");
+  if (!WebText::ValidUtf8(html)) return ToolArgs::Fail("搜索页面不是有效的 UTF-8 文本");
   std::vector<Node> nodes;
   if (!Scan(html, nodes)) return ToolArgs::Fail("搜索页面格式损坏、不完整或结构过于复杂");
   bool explicitEmpty = false, recognized = false;

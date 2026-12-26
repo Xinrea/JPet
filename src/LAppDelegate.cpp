@@ -9,7 +9,6 @@
 #include "LAppDelegate.hpp"
 #include "AudioManager.hpp"
 #include "MenuSprite.hpp"
-#include "WinToastEventHandler.h"
 #include "Platform.hpp"
 #ifdef __APPLE__
 #include "MacDesktop.hpp"
@@ -57,8 +56,7 @@
 #include "resource.h"
 
 #ifdef _WIN32
-#include <wintoastlib.h>
-
+#include "WinToastEventHandler.h"
 #define WM_IAWENTRAY WM_USER + 5
 #endif
 
@@ -99,6 +97,8 @@ LAppDelegate *LAppDelegate::GetInstance() {
 
 void LAppDelegate::ReleaseInstance() {
   if (s_instance != NULL) {
+    // Initialization or Run may have failed before the normal Release().
+    if (s_instance->_panelServer) s_instance->StopPanelServices();
     delete s_instance;
   }
 
@@ -108,10 +108,32 @@ void LAppDelegate::ReleaseInstance() {
 bool LAppDelegate::Initialize() {
   LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]START");
 #ifdef _WIN32
-  WinToastLib::WinToast::instance()->setShortcutPolicy(WinToastLib::WinToast::SHORTCUT_POLICY_IGNORE);
+  Platform::IgnoreNotificationShortcut();
 #endif
+  LoadSettings();
+  _au = AudioManager::GetInstance();
+  _au->Initialize();
+  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]AudioManager Init");
+
+  if (!InitializeGlfw() || !CreateGlfwWindow()) return GL_FALSE;
+  InitializeNativeWindow();
+  if (!InitializeRendering()) return GL_FALSE;
+  RegisterWindowCallbacks();
+#ifdef _WIN32
+  InitializeTrayIcon();
+#endif
+
+  _view->Initialize();
+  InitializeCubism();
+  srand(time(NULL));
+
+  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
+  StartPanelServices();
+  return GL_TRUE;
+}
+
+void LAppDelegate::LoadSettings() {
   DataManager *dataManager = DataManager::GetInstance();
-  // 设置初始化
   dataManager->GetWindowPos(&_iposX, &_iposY);
   dataManager->GetDisplay(&_scale, &Green, &isLimit);
   _followlist = dataManager->GetFollowList();
@@ -119,12 +141,9 @@ bool LAppDelegate::Initialize() {
 
   RenderTargetWidth = _scale * DRenderTargetWidth;
   RenderTargetHeight = _scale * DRenderTargetHeight;
-  // 音频初始化
-  _au = AudioManager::GetInstance();
-  _au->Initialize();
-  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]AudioManager Init");
+}
 
-  // GLFWの初期化
+bool LAppDelegate::InitializeGlfw() {
   if (glfwInit() == GL_FALSE) {
     if (DebugLogEnable) {
       LAppPal::PrintLog("[LAppDelegate]Can't initilize GLFW");
@@ -146,8 +165,10 @@ bool LAppDelegate::Initialize() {
   }
   _mHeight = mode->height;
   _mWidth = mode->width;
+  return GL_TRUE;
+}
 
-  // Windowの生成_
+bool LAppDelegate::CreateGlfwWindow() {
   // 使用GLFW_DECORATED实现边框，会导致1703版本及以前，整个窗口鼠标穿透
   glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
   glfwWindowHint(GLFW_RESIZABLE, GL_FALSE);
@@ -179,10 +200,12 @@ bool LAppDelegate::Initialize() {
   GLFWcursor *cursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);
   glfwSetCursor(_window, cursor);
   glfwSetWindowPos(_window, _iposX, _iposY);
+  return GL_TRUE;
+}
 
+void LAppDelegate::InitializeNativeWindow() {
 #ifdef _WIN32
-  HWND hwnd = glfwGetWin32Window(_window);
-  _mainHwnd = hwnd;
+  _mainHwnd = glfwGetWin32Window(_window);
 
   // 解决Win7下会在任务栏显示的bug
   HWND phwnd = CreateWindow(NULL,                      // window class name
@@ -196,22 +219,12 @@ bool LAppDelegate::Initialize() {
                             NULL,           // window menu handle
                             NULL,           // program instance handle
                             NULL);          // creation parameters
-  SetParent(hwnd, phwnd);
+  SetParent(_mainHwnd, phwnd);
 
-  SetWindowLong(hwnd, GWL_EXSTYLE,
+  SetWindowLong(_mainHwnd, GWL_EXSTYLE,
                 WS_EX_ACCEPTFILES | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
-
-  if (Green) {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle &= ~WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  } else {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle |= WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  }
-
-  SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255, LWA_COLORKEY);
+  ApplyGreenWindowStyle();
+  SetLayeredWindowAttributes(_mainHwnd, RGB(0, 0, 0), 255, LWA_COLORKEY);
 #else
   MacDesktop::Initialize(_window);
 #endif
@@ -220,7 +233,9 @@ bool LAppDelegate::Initialize() {
   int x, y;
   glfwGetWindowPos(_window, &x, &y);
   _au->Update(x, y, RenderTargetWidth, RenderTargetHeight, _mWidth, _mHeight);
+}
 
+bool LAppDelegate::InitializeRendering() {
   // Windowのコンテキストをカレントに設定
   glfwMakeContextCurrent(_window);
   if (isLimit) {
@@ -246,8 +261,10 @@ bool LAppDelegate::Initialize() {
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
   glEnable(GL_MULTISAMPLE);
+  return GL_TRUE;
+}
 
-  // コールバック関数の登録
+void LAppDelegate::RegisterWindowCallbacks() {
   glfwSetMouseButtonCallback(_window, EventHandler::OnMouseCallBack);
   glfwSetDropCallback(_window, EventHandler::OnDropCallBack);
   glfwSetCursorPosCallback(_window, EventHandler::OnMouseCallBack);
@@ -261,12 +278,13 @@ bool LAppDelegate::Initialize() {
   glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width, &height);
   _windowWidth = width;
   _windowHeight = height;
+}
 
-  // 托盘图标初始化
 #ifdef _WIN32
+void LAppDelegate::InitializeTrayIcon() {
   appIcon = LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1));
   nid.cbSize = sizeof(NOTIFYICONDATA);
-  nid.hWnd = hwnd;
+  nid.hWnd = _mainHwnd;
   nid.uID = IDI_ICON1;
   nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   nid.uCallbackMessage = WM_IAWENTRAY;
@@ -276,65 +294,54 @@ bool LAppDelegate::Initialize() {
   Shell_NotifyIcon(NIM_ADD, &nid);
 
   // 设置窗口图标（绿幕模式下会显示在任务栏）
-  SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)appIcon);
-#endif
+  SendMessage(_mainHwnd, WM_SETICON, ICON_BIG, (LPARAM)appIcon);
+}
 
-  // AppView 初始化
-  _view->Initialize();
-
-  // Cubism SDK 初始化
-  InitializeCubism();
-
-  srand(time(NULL));
-
-  // Start panel server
-  if (!std::getenv("JPET_SMOKE_TEST")) {
-    auto panelServer = PanelServer::GetInstance();
-    panelServer->Start();
+void LAppDelegate::ApplyGreenWindowStyle() {
+  DWORD exStyle = GetWindowLong(_mainHwnd, GWL_EXSTYLE);
+  if (Green) {
+    exStyle &= ~WS_EX_TOOLWINDOW;
+  } else {
+    exStyle |= WS_EX_TOOLWINDOW;
   }
-
-  // Init Game Panel
-  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
-#ifdef _WIN32
-  _panel = new GamePanel(hwnd, GetModuleHandle(NULL));
-#else
-  _panel = new GamePanel();
+  SetWindowLong(_mainHwnd, GWL_EXSTYLE, exStyle);
+}
 #endif
-  if (std::getenv("JPET_AUTO_SHOW_PANEL")) _panel->ForceShow();
-  // 用户状态管理初始化
-  _us = new UserStateManager(DynamicNotify, LiveNotify);
+
+void LAppDelegate::StartPanelServices() {
+  _us = std::make_unique<UserStateManager>(DynamicNotify, LiveNotify);
 #ifdef _WIN32
-  _us->Init(_followlist, hwnd);
+  _us->Init(_followlist, _mainHwnd);
 #else
   _us->Init(_followlist);
 #endif
 
-  UpdateManager::GetInstance()->Start([this](const Updates::Release& release) {
+  // The notification routes borrow _us until StopPanelServices joins the server.
+  _panelServer = PanelServer::GetInstance();
+  _panelServer->Start(_us.get());
+
+  // Init Game Panel
+#ifdef _WIN32
+  _panel = std::make_unique<GamePanel>(_mainHwnd, GetModuleHandle(NULL));
+#else
+  _panel = std::make_unique<GamePanel>();
+#endif
+  if (std::getenv("JPET_AUTO_SHOW_PANEL")) _panel->ForceShow();
+
+  UpdateManager::GetInstance()->Start([](const Updates::Release& release) {
     if (DataManager::GetInstance()->GetConfig<bool>("notify", "update", true)) {
-      _us->Notify(L"检测到 JPet " + LAppPal::StringToWString(release.version),
-                  L"打开设置面板的说明页面，可下载并重启更新。",
-                  new WinToastEventHandler("SOFTWARE_UPDATE"));
+      Platform::Notify(L"检测到 JPet " + LAppPal::StringToWString(release.version),
+                       L"打开设置面板的说明页面，可下载并重启更新。", "SOFTWARE_UPDATE");
     }
   });
 
-  if (!std::getenv("JPET_SMOKE_TEST")) GameManager::GetInstance()->Start();
-
-  return GL_TRUE;
+  GameManager::GetInstance()->Start();
 }
 
 void LAppDelegate::SetGreen(bool green) {
   Green = green;
 #ifdef _WIN32
-  HWND hwnd = glfwGetWin32Window(_window);
-  if (Green) {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle &= ~WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  } else {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle |= WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  }
+  ApplyGreenWindowStyle();
 #endif
 }
 
@@ -348,17 +355,22 @@ void LAppDelegate::SetLimit(bool limit) {
 #endif
 }
 
-void LAppDelegate::Release() {
+void LAppDelegate::StopPanelServices() {
   VoiceChat::GetInstance()->Stop();
   UpdateManager::GetInstance()->Stop();
   if (!std::getenv("JPET_SMOKE_TEST")) GameManager::GetInstance()->Stop();
-  PanelServer::GetInstance()->Stop();
-  delete _us;
-  _us = nullptr;
+  if (_panelServer) _panelServer->Stop();
+  _panelServer = nullptr;
+  _us.reset();  // Joins the watcher before destroying its cookie window.
+}
+
+void LAppDelegate::Release() {
+  StopPanelServices();
 #ifdef __APPLE__
   MacDesktop::Shutdown();
-  delete _panel;
-  _panel = nullptr;
+#endif
+  _panel.reset();
+#ifdef __APPLE__
   // All GL resources must be destroyed while their context still exists.
   glfwMakeContextCurrent(_window);
   LAppLive2DManager::ReleaseInstance();
@@ -378,7 +390,6 @@ void LAppDelegate::Release() {
   delete _view;
   _au->Release();
   _au->ReleaseInstance();
-  _panel->Close();
   // リソースを解放
   LAppLive2DManager::ReleaseInstance();
 
@@ -405,96 +416,20 @@ void LAppDelegate::Run() {
     }
     if (!_isShowing && !_need_snapshot.load()) {
       glfwWaitEventsTimeout(0.1);
-      goto render_end;
-    }
-    noskip = !noskip;
-    int width, height;
-    glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width,
-                      &height);
-
-    static int x, y;
-    if (noskip) {
-      glfwGetWindowPos(_window, &x, &y);
-      _au->Update(x, y, width, height, _mWidth, _mHeight);
-    }
-
-    if ((_windowWidth != width || _windowHeight != height) && width > 0 &&
-        height > 0) {
-      // AppViewの初期化
-      _view->Initialize();
-      // スプライトサイズを再設定
-      _view->ResizeSprite();
-      // サイズを保存しておく
-      _windowWidth = width;
-      _windowHeight = height;
-
-      // ビューポート変更
-#ifndef __APPLE__
-      glViewport(0, 0, width, height);
-#endif
-      LAppLive2DManager::GetInstance()->UpdateViewPort();
-    }
-#ifdef __APPLE__
-    {
-      // Rendering is in pixels; mouse input and sprite layout stay in points.
-      int fw, fh;
-      glfwGetFramebufferSize(_window, &fw, &fh);
-      glViewport(0, 0, fw, fh);
-      LAppLive2DManager::GetInstance()->UpdateViewPort();
-      glfwSwapInterval(isLimit ? 2 : 1);
-    }
-#endif
-
-    // 闲置状态更新
-    if (IsCount) {
-      IdleCount++;
-    }
-    if (IdleCount > 60 * 6)  // 10s under 60fps
-    {
-      SetIdle();
-      LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Idle On");
-    }
-
-    // 鼠标捕捉
-    static double cx, cy;
-    if (noskip) {
-      glfwGetCursorPos(_window, &cx, &cy);
-      // 非拖动状态下，跟随鼠标位置；拖动状态下，通过OnTouchMoved模拟物理效果
-      if (!_captured && !InMotion && DataManager::GetInstance()->IsTracking()) {
-        _view->OnTouchesMoved(static_cast<float>(cx), static_cast<float>(cy));
-      }
-    }
-
-    // 画面の初期化
-    if (!Green) {
-      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     } else {
-      glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+      noskip = !noskip;
+      RenderFrame(noskip);
     }
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glClearDepth(1.0);
 
-    // 時間更新
-    LAppPal::UpdateTime();
-
-    // 描画更新
-    _view->Render();
-
-    // バッファの入れ替え
-#ifdef __APPLE__
-    if (_need_snapshot.load()) doSnapshot();
-#endif
-    glfwSwapBuffers(_window);
-
-#ifndef __APPLE__
-    if (_need_snapshot.load()) {
-      doSnapshot();
-    }
-#endif
-
-  render_end:
-    // Poll for and process events
+    // 隐藏等待后也要处理事件、语音和缩放。
     glfwPollEvents();
+#ifdef _WIN32
+    for (const auto& event : WinToastEventHandler::PollPanelEvents()) {
+      if (_isEnd || glfwWindowShouldClose(_window)) break;
+      ForceShowPanel();
+      PanelServer::GetInstance()->Notify(event);
+    }
+#endif
     VoiceChat::GetInstance()->Tick(_window);
 
     // AudioManager skips the idle voice while it is muted.
@@ -508,23 +443,6 @@ void LAppDelegate::Run() {
     }
 
     static float scale = _scale;
-    static bool isShowing = false;
-
-    // 设置界面
-    if (_isSetting && !isShowing) {
-      isShowing = true;
-      // std::thread settingThread = SettingWindowThread();
-      // settingThread.detach();
-    }
-    if (!_isSetting) isShowing = false;
-
-    // 启动时刷新缩放，用于消除可能存在的边框残留
-    // static bool scaleRefresh = true;
-    // if (scaleRefresh) {
-    //    if (!IsWindows8Point1OrGreater())glfwSetWindowSize(_window,
-    //    RenderTargetWidth, RenderTargetHeight); scaleRefresh = false;
-    //}
-
     if (scale != _scale) {
       scale = _scale;
       RenderTargetHeight = _scale * DRenderTargetHeight;
@@ -543,6 +461,92 @@ void LAppDelegate::Run() {
   Release();
 
   LAppDelegate::ReleaseInstance();
+}
+
+void LAppDelegate::RenderFrame(bool noskip) {
+  int width, height;
+  glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width,
+                    &height);
+
+  static int x, y;
+  if (noskip) {
+    glfwGetWindowPos(_window, &x, &y);
+    _au->Update(x, y, width, height, _mWidth, _mHeight);
+  }
+
+  if ((_windowWidth != width || _windowHeight != height) && width > 0 &&
+      height > 0) {
+    // AppViewの初期化
+    _view->Initialize();
+    // スプライトサイズを再設定
+    _view->ResizeSprite();
+    // サイズを保存しておく
+    _windowWidth = width;
+    _windowHeight = height;
+
+    // ビューポート変更
+#ifndef __APPLE__
+    glViewport(0, 0, width, height);
+#endif
+    LAppLive2DManager::GetInstance()->UpdateViewPort();
+  }
+#ifdef __APPLE__
+  {
+    // Rendering is in pixels; mouse input and sprite layout stay in points.
+    int fw, fh;
+    glfwGetFramebufferSize(_window, &fw, &fh);
+    glViewport(0, 0, fw, fh);
+    LAppLive2DManager::GetInstance()->UpdateViewPort();
+    glfwSwapInterval(isLimit ? 2 : 1);
+  }
+#endif
+
+  // 闲置状态更新
+  if (IsCount) {
+    IdleCount++;
+  }
+  if (IdleCount > 60 * 6)  // 10s under 60fps
+  {
+    SetIdle();
+    LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Idle On");
+  }
+
+  // 鼠标捕捉
+  static double cx, cy;
+  if (noskip) {
+    glfwGetCursorPos(_window, &cx, &cy);
+    // 非拖动状态下，跟随鼠标位置；拖动状态下，通过OnTouchMoved模拟物理效果
+    if (!_captured && !InMotion && DataManager::GetInstance()->IsTracking()) {
+      _view->OnTouchesMoved(static_cast<float>(cx), static_cast<float>(cy));
+    }
+  }
+
+  // 画面の初期化
+  if (!Green) {
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  } else {
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  glClearDepth(1.0);
+
+  // 時間更新
+  LAppPal::UpdateTime();
+
+  // 描画更新
+  _view->Render();
+
+  // バッファの入れ替え
+#ifdef __APPLE__
+  if (_need_snapshot.load()) doSnapshot();
+#endif
+  glfwSwapBuffers(_window);
+
+#ifndef __APPLE__
+  if (_need_snapshot.load()) {
+    doSnapshot();
+  }
+#endif
 }
 
 bool LAppDelegate::SaveSettings() {
@@ -580,7 +584,6 @@ LAppDelegate::LAppDelegate()
       _mHeight(0),
       _mWidth(0),
       _au(NULL),
-      _us(NULL),
       _isLive(false),
       _isSetting(false),
       _timeSetting(1),
@@ -644,73 +647,34 @@ void LAppDelegate::OnMouseCallBack(GLFWwindow *window, int button, int action,
       _view->GetMenuSprite()->Show();
       _menu_captured = true;
     } else if (GLFW_RELEASE == action) {
-      auto selected = _view->GetMenuSprite()->GetSelected();
-      _view->GetMenuSprite()->Hide();
+      auto *menu = _view->GetMenuSprite();
+      const auto selected = menu->GetSelected();
+      menu->Hide();
       _menu_captured = false;
-      if (selected == MenuSelect::None) {
-        return;
-      }
-      // process item selected
-      int item_index = 0;
+
+      int index;
       switch (selected) {
-      case MenuSelect::UP: {
-        item_index = 0;
+      case MenuSelect::None: return;
+      case MenuSelect::UP:    index = 0; break;
+      case MenuSelect::RIGHT: index = 1; break;
+      case MenuSelect::DOWN:  index = 2; break;
+      case MenuSelect::LEFT:  index = 3; break;
+      default:                index = 0; break;
+      }
+
+      auto *dm = DataManager::GetInstance();
+      const auto prefix = "shortcut." + std::to_string(index);
+      switch (dm->GetWithDefault(prefix + ".type", 3)) {
+      case 0: // app
+      case 1: // folder
+      case 2: { // website
+        const auto param = dm->GetWithDefault(prefix + ".param", "");
+        if (!param.empty()) Platform::Open(param);
         break;
       }
-      case MenuSelect::RIGHT: {
-        item_index = 1;
-        break;
-      }
-      case MenuSelect::DOWN: {
-        item_index = 2;
-        break;
-      }
-      case MenuSelect::LEFT: {
-        item_index = 3;
-        break;
-      }
-      default: {
-        item_index = 0;
-      }
-      }
-      auto dm = DataManager::GetInstance();
-      auto prefix = "shortcut." + std::to_string(item_index);
-      // handle setting item
-      int item_type = dm->GetWithDefault(prefix + ".type", 3);
-      switch (item_type) {
-      case 0: {
-        // open app
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 1: {
-        // open folder
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 2: {
-        // open link
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 3: {
+      case 3:
         ShowPanel();
         break;
-      }
-      default: {
-      }
       }
     }
   }
@@ -770,7 +734,7 @@ void LAppDelegate::OnTrayClickCallBack(GLFWwindow *window, int b, uintptr_t w) {
       }
       case IDM_SET: {
         _isSetting = true;
-        _panel->Show();
+        ShowPanel();
         break;
       }
       case IDM_EXIT: {
@@ -1000,8 +964,7 @@ void LAppDelegate::OnDropCallBack(GLFWwindow *window, int path_count,
     wchar_t content_buffer[128];
     swprintf_s(content_buffer, L"将 %llu 个文件/文件夹移动到了回收站",
                paths.size());
-    _us->Notify(L"文件回收", wstring(content_buffer),
-                new WinToastEventHandler(""));
+    Platform::Notify(L"文件回收", wstring(content_buffer));
   };
   std::thread(delete_work, wpaths).detach();
 #endif

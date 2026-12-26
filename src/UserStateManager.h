@@ -15,10 +15,6 @@
 #include "LAppDefine.hpp"
 #include "DataManager.hpp"
 #include "Wbi.hpp"
-#ifndef __APPLE__
-#include "wintoastlib.h"
-#endif
-#include "WinToastEventHandler.h"
 
 using std::queue;
 
@@ -98,9 +94,6 @@ class UserStateManager {
     return _wbi_config;
   }
 
-  void Notify(const wstring& title, const wstring& content,
-              WinToastEventHandler* handler);
-  
  private:
   vector<std::shared_ptr<UserStateWatcher>> _watchers;
   std::mutex _mutex;

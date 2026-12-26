@@ -3,13 +3,39 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include "LAppDefine.hpp"
 #include "LAppPal.hpp"
+#include "WinToastEventHandler.h"
 #include <fstream>
 #include <vector>
 
 void Platform::Open(const std::string& pathOrURL) {
   const auto path = LAppPal::StringToWString(pathOrURL);
   ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void Platform::IgnoreNotificationShortcut() {
+  using WinToastLib::WinToast;
+  WinToast::instance()->setShortcutPolicy(WinToast::SHORTCUT_POLICY_IGNORE);
+}
+
+void Platform::InitializeNotifications() {
+  using WinToastLib::WinToast;
+  WinToast::instance()->setAppName(L"JPet");
+  const auto aumi =
+      WinToast::configureAUMI(L"JoiGroup", L"JPetProject", L"JPet", LAppPal::StringToWString(VERSION));
+  WinToast::instance()->setAppUserModelId(aumi);
+  WinToast::instance()->initialize();
+}
+
+void Platform::Notify(const std::wstring& title, const std::wstring& message,
+                      const std::string& action) {
+  using namespace WinToastLib;
+  WinToastTemplate templ(WinToastTemplate::ImageAndText02);
+  templ.setTextField(title, WinToastTemplate::FirstLine);
+  templ.setTextField(message, WinToastTemplate::SecondLine);
+  templ.setImagePath(LAppDefine::execPath + L"resources/imgs/Avatar.png");
+  WinToast::instance()->showToast(templ, new WinToastEventHandler(action), nullptr);
 }
 
 bool Platform::OpenWebURL(const std::string& url, std::string& error) {

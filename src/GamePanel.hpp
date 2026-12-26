@@ -1,11 +1,7 @@
 #pragma once
 
 #ifndef __APPLE__
-#include <windows.h>
-#include <winuser.h>
-#include <wrl.h>
-#include <wil/com.h>
-#include <webview2.h>
+#include "WinWebView.hpp"
 #endif
 #include <memory>
 #include <string>
@@ -49,40 +45,15 @@ class GamePanel {
   /**
    * @brief Show the panel
    */
-#ifdef __APPLE__
   void Show();
   void ForceShow();
   void Close();
 
  private:
+#ifdef __APPLE__
   struct Impl;
   std::shared_ptr<Impl> _impl;
 #else
-  void Show() { 
-    if (IsWindowVisible(_window)) {
-      ShowWindow(_window, SW_HIDE); 
-    } else {
-      ShowWindow(_window, SW_SHOWNORMAL); 
-    }
-  }
-
-  void ForceShow() {
-    ShowWindow(_window, SW_SHOWNORMAL);
-  }
-
-  void Close() {
-    webviewController->Close();
-  }
-
-  wil::com_ptr<ICoreWebView2Controller> webviewController;
-
- private:
-  HWND _parent;
-  HWND _window;
-  HINSTANCE _instance;
-
-  wil::com_ptr<ICoreWebView2> webview;
-
-  void WindowProc();
+  WinWebView _host;
 #endif
 };

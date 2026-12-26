@@ -3,8 +3,9 @@
 #include <mutex>
 #include <deque>
 #include <cstdint>
-#include <nlohmann/json.hpp>
 #include "AccountAvatarCache.hpp"
+
+class UserStateManager;
 
 class PanelServer {
  private:
@@ -24,9 +25,10 @@ class PanelServer {
 
   bool DataSinkHandle(httplib::DataSink& sink, uint64_t& cursor);
 
-  void doServe();
-
-  nlohmann::json getTaskStatus();
+  void doServe(UserStateManager* watchers);
+  void registerAccountRoutes();
+  void registerAvatarRoute();
+  void registerQrRoutes();
 
  public:
   static PanelServer* GetInstance() {
@@ -39,7 +41,8 @@ class PanelServer {
     delete server;
   }
 
-  void Start();
+  // If supplied, watchers must be initialized and remain alive until Stop() returns.
+  void Start(UserStateManager* watchers = nullptr);
   void Stop();
 
   void Notify(const std::string& message);

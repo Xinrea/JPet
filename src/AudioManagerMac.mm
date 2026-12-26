@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <mutex>
 #include <random>
 
@@ -22,23 +21,12 @@ AudioManager* instance = nullptr;
 struct AudioManager::Impl {
   std::mutex mutex;
   AVAudioPlayer* __strong player = nil;
-  vector<wstring> start;
-  vector<wstring> idle;
-  vector<wstring> click;
+  AudioFiles files;
   std::mt19937 random{std::random_device{}()};
   bool initialized = false;
   float pan = 0.0f;
   float attenuation = 1.0f / std::max(1.0f, LAppDefine::AudioDepth);
   float volume = 0.0f;
-
-  const vector<wstring>* Files(AudioType type) const {
-    switch (type) {
-      case AudioType::START: return &start;
-      case AudioType::IDLE: return &idle;
-      case AudioType::CLICK: return &click;
-    }
-    return nullptr;
-  }
 
   void ApplySpatial() {
     player.pan = pan;
@@ -104,14 +92,8 @@ bool AudioManager::Initialize() {
   @autoreleasepool {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->initialized) return true;
-    impl_->start.clear();
-    impl_->idle.clear();
-    impl_->click.clear();
-    for (const auto& file : LAppPal::ListFolder(L"resources/audios/")) {
-      if (LAppPal::StartWith(file, L"s")) impl_->start.push_back(file);
-      else if (LAppPal::StartWith(file, L"i")) impl_->idle.push_back(file);
-      else if (LAppPal::StartWith(file, L"r")) impl_->click.push_back(file);
-    }
+    impl_->files = {};
+    impl_->files.Append(LAppPal::ListFolder(AudioFiles::Directory));
     // No audio device or sound files are required until playback is requested.
     impl_->initialized = true;
     return true;
@@ -136,22 +118,18 @@ void AudioManager::Stop() {
 void AudioManager::Play3dSound(AudioType type) {
   @autoreleasepool {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto* files = impl_->Files(type);
-    if (!files || files->empty()) return;
-    std::uniform_int_distribution<size_t> choose(0, files->size() - 1);
-    impl_->Play(type, L"resources/audios/" + (*files)[choose(impl_->random)]);
+    if (auto file = impl_->files.Random(type, impl_->random)) {
+      impl_->Play(type, *file);
+    }
   }
 }
 
 void AudioManager::Play3dSound(AudioType type, int no) {
   @autoreleasepool {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto* files = impl_->Files(type);
-    if (!files || files->empty()) return;
-    // Normalize negative indices too, without signed overflow for INT_MIN.
-    const auto count = static_cast<std::int64_t>(files->size());
-    const auto index = (static_cast<std::int64_t>(no) % count + count) % count;
-    impl_->Play(type, L"resources/audios/" + (*files)[static_cast<size_t>(index)]);
+    if (auto file = impl_->files.Indexed(type, no, AudioFiles::IndexMode::MacOS)) {
+      impl_->Play(type, *file);
+    }
   }
 }
 
@@ -184,9 +162,7 @@ void AudioManager::Release() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     [impl_->player stop];
     impl_->player = nil;
-    impl_->start.clear();
-    impl_->idle.clear();
-    impl_->click.clear();
+    impl_->files = {};
     impl_->initialized = false;
   }
 }

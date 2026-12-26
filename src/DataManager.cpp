@@ -169,18 +169,95 @@ void DataManager::SaveVoiceHistory(const nlohmann::json& history) {
   gameData->UpdateBatch({}, {{"voice.history", history.dump()}});
 }
 
+namespace {
+bool ReadVoiceText(const nlohmann::json& payload, const char* key, const std::string& fallback, std::string& value) {
+  const auto field = payload.find(key);
+  if (field == payload.end()) { value = fallback; return true; }
+  if (!field->is_string()) return false;
+  value = Voice::Trim(field->get_ref<const std::string&>());
+  return true;
+}
+
+struct ChatSettingsUpdate {
+  std::string provider, model, baseUrl;
+  bool vision;
+  size_t contextWindow;
+  bool updateKey;
+  std::string key;
+};
+
+bool ParseChatSettingsUpdate(const nlohmann::json& payload, const nlohmann::json& current,
+                             ChatSettingsUpdate& chat, std::string& error) {
+  const auto& savedProvider = current.at("chat_provider").get_ref<const std::string&>();
+  const auto& savedModel = current.at("chat_model").get_ref<const std::string&>();
+  const auto& savedUrl = current.at("chat_base_url").get_ref<const std::string&>();
+  if (!ReadVoiceText(payload, "chat_provider", savedProvider, chat.provider) ||
+      (!chat.provider.empty() && !Voice::FindChatProvider(chat.provider))) {
+    error = "请选择大模型服务";
+    return false;
+  }
+  // A different service must supply its own model. Only third-party services keep a URL.
+  const bool providerChanged = chat.provider != savedProvider;
+  if (!ReadVoiceText(payload, "chat_model", providerChanged ? "" : savedModel, chat.model) ||
+      (!chat.model.empty() && !Voice::ValidChatModel(chat.model))) {
+    error = "请选择有效的模型";
+    return false;
+  }
+  if (!ReadVoiceText(payload, "chat_base_url", savedUrl, chat.baseUrl) ||
+      (!chat.baseUrl.empty() && !Voice::ValidChatBaseUrl(chat.baseUrl))) {
+    error = "接口地址需以 https:// 开头（本机地址可用 http://），且不能包含账号信息";
+    return false;
+  }
+  const bool thirdParty = chat.provider == "thirdparty";
+  if (!thirdParty) chat.baseUrl.clear();
+  else if (chat.baseUrl.empty()) { error = "请填写第三方服务的 OpenAI 兼容接口地址"; return false; }
+
+  // Unless explicitly supplied, vision follows the model id; capacity also depends on the endpoint.
+  const bool modelChanged = chat.model != savedModel;
+  const bool urlChanged = chat.baseUrl != savedUrl;
+  if (const auto vision = payload.find("chat_vision"); vision != payload.end()) {
+    if (!vision->is_boolean()) { error = "请选择模型是否支持图片输入"; return false; }
+    chat.vision = vision->get<bool>();
+  } else {
+    chat.vision = !modelChanged && current.at("chat_vision").get<bool>();
+  }
+  if (const auto window = payload.find("chat_context_window"); window != payload.end()) {
+    const auto capacity = Voice::ParseChatContextWindow(*window);
+    if (!capacity) { error = "上下文窗口需为 4096 至 10000000 之间的整数（token）"; return false; }
+    chat.contextWindow = *capacity;
+  } else {
+    chat.contextWindow = providerChanged || modelChanged || urlChanged
+        ? Voice::kDefaultChatContextWindow : current.at("chat_context_window").get<size_t>();
+  }
+
+  // Keys are write-only. An explicit clear takes precedence over a supplied key.
+  const bool clearKey = payload.value("clear_chat_api_key", false);
+  chat.updateKey = clearKey || payload.contains("chat_api_key");
+  if (clearKey) chat.key.clear();
+  else if (chat.updateKey && (!ReadVoiceText(payload, "chat_api_key", "", chat.key) ||
+                              (!chat.key.empty() && !Voice::ValidApiKey(chat.key)))) {
+    error = "大模型 API Key 格式不正确，请检查是否包含空格";
+    return false;
+  }
+  if (chat.updateKey && chat.provider.empty()) { error = "请先选择大模型服务"; return false; }
+  // The third-party credential slot is shared by all custom endpoints. Never
+  // associate a saved key with a different URL just by editing the settings.
+  if (thirdParty && current["chat_keys"].at("thirdparty").get<bool>() && urlChanged && !chat.updateKey) {
+    error = "修改第三方接口地址后，请重新填写 API Key";
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
 bool DataManager::UpdateVoiceSettings(const nlohmann::json& payload, std::string& error) {
   if (!payload.is_object()) { error = "语音设置格式不正确"; return false; }
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
   const auto current = GetVoiceSettings();
-  // Every field is optional; a missing field keeps the saved value.
   const auto text = [&](const char* key, std::string& value) {
-    if (!payload.contains(key)) { value = current.value(key, std::string{}); return true; }
-    if (!payload[key].is_string()) return false;
-    value = Voice::Trim(payload[key].get<std::string>());
-    return true;
+    return ReadVoiceText(payload, key, current.at(key).get_ref<const std::string&>(), value);
   };
-  std::string inputMode, shortcutText, inputDevice, outputDevice, chatProvider, chatModel, chatUrl;
+  std::string inputMode, shortcutText, inputDevice, outputDevice;
   if (!text("input_mode", inputMode) || (inputMode != "toggle" && inputMode != "hold")) {
     error = "请选择开关或按住的快捷键方式";
     return false;
@@ -196,65 +273,11 @@ bool DataManager::UpdateVoiceSettings(const nlohmann::json& payload, std::string
     error = "请重新选择麦克风和扬声器";
     return false;
   }
-  // The model and endpoint belong to the chat service; choosing another
-  // service without them clears the saved ones.
-  if (!text("chat_provider", chatProvider) || (!chatProvider.empty() && !Voice::FindChatProvider(chatProvider))) {
-    error = "请选择大模型服务";
-    return false;
-  }
-  const bool providerChanged = chatProvider != current.value("chat_provider", std::string{});
-  if (providerChanged && !payload.contains("chat_model")) chatModel.clear();
-  else if (!text("chat_model", chatModel) || (!chatModel.empty() && !Voice::ValidChatModel(chatModel))) {
-    error = "请选择有效的模型";
-    return false;
-  }
-  if (!text("chat_base_url", chatUrl) || (!chatUrl.empty() && !Voice::ValidChatBaseUrl(chatUrl))) {
-    error = "接口地址需以 https:// 开头（本机地址可用 http://），且不能包含账号信息";
-    return false;
-  }
-  if (chatProvider != "thirdparty") chatUrl.clear();
-  else if (chatUrl.empty()) { error = "请填写第三方服务的 OpenAI 兼容接口地址"; return false; }
-  // Image input is a property of the model: a new model without it is text-only.
-  bool chatVision = current.at("chat_vision");
-  if (payload.contains("chat_vision")) {
-    if (!payload["chat_vision"].is_boolean()) { error = "请选择模型是否支持图片输入"; return false; }
-    chatVision = payload["chat_vision"];
-  } else if (chatModel != current.value("chat_model", std::string{})) chatVision = false;
-  // Capacity belongs to the model AND endpoint, even when both services use the same model id.
-  size_t chatContextWindow = current.at("chat_context_window").get<size_t>();
-  if (payload.contains("chat_context_window")) {
-    const auto capacity = Voice::ParseChatContextWindow(payload["chat_context_window"]);
-    if (!capacity) { error = "上下文窗口需为 4096 至 10000000 之间的整数（token）"; return false; }
-    chatContextWindow = *capacity;
-  } else if (providerChanged || chatModel != current.value("chat_model", std::string{}) ||
-             chatUrl != current.value("chat_base_url", std::string{})) {
-    chatContextWindow = Voice::kDefaultChatContextWindow;
-  }
-  // Keys are write-only: a new value replaces the saved one, "clear_*" removes it.
-  const auto secret = [&](const char* key, const char* clear, std::string& value, bool& update) {
-    update = payload.value(clear, false) || payload.contains(key);
-    if (!update || payload.value(clear, false)) return true;
-    if (!payload[key].is_string()) return false;
-    value = Voice::Trim(payload[key].get<std::string>());
-    return value.empty() || Voice::ValidApiKey(value);
-  };
-  std::string chatKey;
-  bool updateChatKey = false;
-  if (!secret("chat_api_key", "clear_chat_api_key", chatKey, updateChatKey)) {
-    error = "大模型 API Key 格式不正确，请检查是否包含空格";
-    return false;
-  }
-  // A chat key belongs to the selected service.
-  if (updateChatKey && chatProvider.empty()) { error = "请先选择大模型服务"; return false; }
-  // The third-party credential slot is shared by all custom endpoints. Never
-  // associate a saved key with a different URL just by editing the settings.
-  if (chatProvider == "thirdparty" && current["chat_keys"].at("thirdparty").get<bool>() &&
-      chatUrl != current.at("chat_base_url") && !updateChatKey) {
-    error = "修改第三方接口地址后，请重新填写 API Key";
-    return false;
-  }
+  ChatSettingsUpdate chat{};
+  if (!ParseChatSettingsUpdate(payload, current, chat, error)) return false;
+
   const auto profile = LAppPal::WStringToString(LAppDefine::documentPath);
-  if (updateChatKey && !Voice::SaveChatApiKey(profile, chatProvider, chatKey, error)) return false;
+  if (chat.updateKey && !Voice::SaveChatApiKey(profile, chat.provider, chat.key, error)) return false;
   auto& table = VoiceTable();
   // Settings of the removed Omni engine, JPet Server provider, CosyVoice
   // synthesis, single custom chat key and Bailian search/vision key.
@@ -267,14 +290,14 @@ bool DataManager::UpdateVoiceSettings(const nlohmann::json& payload, std::string
   table.insert_or_assign("shortcut", shortcut->Code() == Voice::DefaultShortcut().Code() ? "" : shortcut->Code());
   table.insert_or_assign("input_device", inputDevice);
   table.insert_or_assign("output_device", outputDevice);
-  table.insert_or_assign("chat_provider", chatProvider);
-  table.insert_or_assign("chat_model", chatModel);
-  table.insert_or_assign("chat_base_url", chatUrl);
-  table.insert_or_assign("chat_vision", chatVision);
-  table.insert_or_assign("chat_context_window", static_cast<int64_t>(chatContextWindow));
+  table.insert_or_assign("chat_provider", chat.provider);
+  table.insert_or_assign("chat_model", chat.model);
+  table.insert_or_assign("chat_base_url", chat.baseUrl);
+  table.insert_or_assign("chat_vision", chat.vision);
+  table.insert_or_assign("chat_context_window", static_cast<int64_t>(chat.contextWindow));
   for (const auto& provider : Voice::ChatProviders())
     table.insert_or_assign(std::string("chat_key_") + provider.id, current["chat_keys"].value(provider.id, false));
-  if (updateChatKey) table.insert_or_assign("chat_key_" + chatProvider, !chatKey.empty());
+  if (chat.updateKey) table.insert_or_assign("chat_key_" + chat.provider, !chat.key.empty());
   return true;
 }
 
@@ -291,50 +314,39 @@ void DataManager::UpdateDisplay(float scale, bool green, bool rateLimit) {
                                                {"rateLimit", rateLimit}});
 }
 
-bool DataManager::GetDropFile() {
+bool DataManager::GetOtherFlag(const char* key) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
+  auto* other = data["other"].as_table();
+  if (!other) {
+    // The first read creates only the table; later reads fill missing keys.
     data.insert_or_assign("other", toml::table{});
     return true;
   }
-  auto other = data.at("other").as_table();
-  if (!other->contains("dropfile")) {
-    other->insert("dropfile", true);
-    return true;
-  }
-  return GetConfig("other", "dropfile", true);
+  if (const auto* value = other->get(key)) return value->value_or(true);
+  other->insert(key, true);
+  return true;
+}
+
+void DataManager::UpdateOtherFlag(const char* key, bool enable) {
+  std::lock_guard<std::recursive_mutex> lock(gameMutex);
+  if (auto* other = data["other"].as_table()) other->insert_or_assign(key, enable);
+  else data.insert_or_assign("other", toml::table{{key, enable}});
+}
+
+bool DataManager::GetDropFile() {
+  return GetOtherFlag("dropfile");
 }
 
 void DataManager::UpdateDropFile(bool enable) {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-  }
-  auto other = data.at("other").as_table();
-  other->insert_or_assign("dropfile", enable);
+  UpdateOtherFlag("dropfile", enable);
 }
 
 bool DataManager::IsTracking() {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-    return true;
-  }
-  auto other = data.at("other").as_table();
-  if (!other->contains("track")) {
-    other->insert("track", true);
-    return true;
-  }
-  return GetConfig("other", "track", true);
+  return GetOtherFlag("track");
 }
 
 void DataManager::IsTracking(bool enable) {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-  }
-  auto other = data.at("other").as_table();
-  other->insert_or_assign("track", enable);
+  UpdateOtherFlag("track", enable);
 }
 
 // Valid TOML can still have the wrong shape. Repair only known sections,

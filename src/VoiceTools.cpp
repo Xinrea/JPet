@@ -83,10 +83,106 @@ json Page(const json& items, size_t offset, size_t limit, std::initializer_list<
     {"has_more", next < total}, {"next_offset", next < total ? json(next) : json(nullptr)}};
 }
 
+std::string SettingsUpdateSection(const json& args, const json& patch) {
+  struct Section {
+    const char* name;
+    std::vector<std::string> fields;
+  };
+  static const Section sections[] = {
+    {"audio", {"volume", "mute", "touch_volume", "touch_audio", "idle_volume", "idle_audio"}},
+    {"display", {"scale", "green", "limit"}},
+    {"interaction", {"track", "dropfile"}},
+    {"notifications", {"dynamic", "live", "update"}},
+    {"appearance", {"long_hair", "left_ear", "right_ear", "hat", "glasses", "star_eyes", "dizzy_eyes", "sweat", "dark_face", "blush", "leg_accessories", "shoes", "tail", "gun", "mouth"}}
+  };
+  std::string requested;
+  if (args.contains("section")) {
+    std::vector<const char*> names;
+    for (const auto& section : sections) names.push_back(section.name);
+    requested = Choice(args, "section", names);
+  }
+  // Field names are unique across sections, so an omitted section is unambiguous.
+  for (const auto& section : sections) {
+    if (!requested.empty() && requested != section.name) continue;
+    const auto& fields = section.fields;
+    if (std::all_of(patch.items().begin(), patch.items().end(), [&](const auto& item) {
+      return std::find(fields.begin(), fields.end(), item.key()) != fields.end();
+    })) return section.name;
+    if (!requested.empty()) throw std::invalid_argument(requested + " 只允许字段 " + json(fields).dump());
+  }
+  throw std::invalid_argument("一次update只能修改一个section的字段，请拆分调用并指定section");
+}
+
+// Returned errors are plain failures; argument exceptions retain invalid_arguments.
+std::string PrepareSettingsUpdate(const json& args, json& request) {
+  Fields(args, {"action", "section", "settings"});
+  if (!args.contains("settings") || !args["settings"].is_object() || args["settings"].empty()) return "请提供至少一个需要修改的设置";
+  const auto& patch = args["settings"];
+  const auto section = SettingsUpdateSection(args, patch);
+  for (const auto& item : patch.items()) {
+    if (item.key() == "volume" || item.key() == "touch_volume" || item.key() == "idle_volume") Number(patch, item.key().c_str(), 0, 100);
+    else if (item.key() == "mouth") Number(patch, "mouth", 1, 6);
+    else if (item.key() == "scale") {
+      if (!item.value().is_number() || !DisplayScale::Valid(item.value().get<double>()))
+        return "角色缩放必须是 0.1 到 3 之间的数字";
+    } else if (!item.value().is_boolean()) return "设置开关必须为true或false";
+  }
+  request["section"] = section;
+  request["settings"] = patch;
+  return {};
+}
+
+std::string PrepareShortcut(const json& args, json& request) {
+  Fields(args, {"action", "direction", "shortcut_type", "target"});
+  request["direction"] = Choice(args, "direction", {"up", "right", "down", "left"});
+  const auto type = Choice(args, "shortcut_type", {"application", "folder", "website", "settings", "disabled"});
+  request["shortcut_type"] = type;
+  if (type == "settings" || type == "disabled") {
+    if (args.contains("target")) return "设置面板或禁用入口无需指定目标";
+    request["target"] = "";
+  } else {
+    auto target = Text(args, "target", 2048);
+    if (target.empty()) return "请提供轮盘入口的目标";
+    if (type == "website") target = WebUrl(target);
+    else if (target[0] != '/' && !(target.size() > 2 && std::isalpha(static_cast<unsigned char>(target[0])) && target[1] == ':' && (target[2] == '/' || target[2] == '\\')) && target.compare(0, 2, "\\\\") != 0)
+      return "程序或文件夹入口需要本机绝对路径";
+    request["target"] = target;
+  }
+  return {};
+}
+
+json ExecuteSettings(const json& args, const ToolDependencies& dependencies, const std::function<bool()>& cancelled) {
+  const auto action = Choice(args, "action", {"get", "update", "add_watch", "remove_watch", "set_shortcut", "change_clothes"}, "get");
+  json request = {{"action", action}};
+  if (action == "get") {
+    Fields(args, {"action", "section"});
+    request["section"] = Choice(args, "section", {"all", "audio", "display", "interaction", "notifications", "shortcuts", "clothes", "appearance"}, "all");
+  } else if (action == "update") {
+    const auto error = PrepareSettingsUpdate(args, request);
+    if (!error.empty()) return Fail(error);
+  } else if (action == "add_watch" || action == "remove_watch") {
+    Fields(args, {"action", "uid"});
+    auto uid = Text(args, "uid", 20);
+    if (uid.empty() || uid[0] == '0' || !std::all_of(uid.begin(), uid.end(), [](unsigned char c) { return c >= '0' && c <= '9'; })) return Fail("请提供有效的B站UID");
+    request["uid"] = uid;
+  } else if (action == "set_shortcut") {
+    const auto error = PrepareShortcut(args, request);
+    if (!error.empty()) return Fail(error);
+  } else {
+    Fields(args, {"action", "clothes_id"});
+    const auto id = Number(args, "clothes_id", 0, 2);
+    const auto error = dependencies.command({{"type", "clothes"}, {"id", id}});
+    if (!error.empty()) return Fail(error);
+    return ActionResult(dependencies, action, "clothes");
+  }
+  if (!dependencies.settings) return Fail("设置工具不可用");
+  return dependencies.settings(request, cancelled);
+}
+
 } // namespace
 
-json ToolDefinitions() {
-  return json::array({
+const json& ToolDefinitions() {
+  static const json definitions = json::array({
     Definition("view_desktop", "截取当前桌面，截图会作为图片附在工具结果之后，由你直接查看。仅在用户要求查看屏幕时调用；display=0为主屏，其余为附加屏。不执行鼠标键盘操作。",
       {{"display", Integer(0, 7)}}),
     Definition("get_game_profile", "查询属性、经验、属性升级/退还价格、星星、Buff和轴芯等级。属性或升星操作前先查此工具。", json::object()),
@@ -130,6 +226,7 @@ json ToolDefinitions() {
     Definition("open_url", "通过系统默认浏览器打开HTTP/HTTPS网页。用户要求打开网站、链接或某个搜索结果时调用；使用用户提供或搜索得到的完整地址，不臆造链接。成功表示浏览器接受打开请求，网页加载状态未检测。",
       {{"url", {{"type", "string"}, {"format", "uri"}, {"maxLength", 4096}, {"description", "完整的 http:// 或 https:// 网页地址"}}}}, {"url"})
   });
+  return definitions;
 }
 
 std::string ToolLabel(const std::string& name) {
@@ -147,78 +244,9 @@ std::string ToolLabel(const std::string& name) {
 
 json ExecuteTool(const ToolCall& call, const ToolDependencies& dependencies, const std::function<bool()>& cancelled) {
   try {
-    if (call.arguments.size() > 16384) return Fail("工具参数过长");
+    if (call.arguments.size() > MaxToolCallArgumentBytes) return Fail("工具参数过长");
     const auto args = json::parse(call.arguments);
-    if (call.name == "jpet_settings") {
-      const auto action = Choice(args, "action", {"get", "update", "add_watch", "remove_watch", "set_shortcut", "change_clothes"}, "get");
-      json request = {{"action", action}};
-      if (action == "get") {
-        Fields(args, {"action", "section"});
-        request["section"] = Choice(args, "section", {"all", "audio", "display", "interaction", "notifications", "shortcuts", "clothes", "appearance"}, "all");
-      } else if (action == "update") {
-        Fields(args, {"action", "section", "settings"});
-        if (!args.contains("settings") || !args["settings"].is_object() || args["settings"].empty()) return Fail("请提供至少一个需要修改的设置");
-        const auto& patch = args["settings"];
-        static const std::vector<std::pair<std::string, std::vector<std::string>>> sections = {
-          {"audio", {"volume", "mute", "touch_volume", "touch_audio", "idle_volume", "idle_audio"}}, {"display", {"scale", "green", "limit"}},
-          {"interaction", {"track", "dropfile"}}, {"notifications", {"dynamic", "live", "update"}},
-          {"appearance", {"long_hair", "left_ear", "right_ear", "hat", "glasses", "star_eyes", "dizzy_eyes", "sweat", "dark_face", "blush", "leg_accessories", "shoes", "tail", "gun", "mouth"}}};
-        const auto owns = [&](const std::vector<std::string>& fields) {
-          return std::all_of(patch.items().begin(), patch.items().end(), [&](const auto& item) {
-            return std::find(fields.begin(), fields.end(), item.key()) != fields.end();
-          });
-        };
-        std::string section;
-        if (args.contains("section")) section = Choice(args, "section", {"audio", "display", "interaction", "notifications", "appearance"});
-        else {
-          // Field names are unique across sections, so an omitted section is unambiguous.
-          const auto found = std::find_if(sections.begin(), sections.end(), [&](const auto& entry) { return owns(entry.second); });
-          if (found == sections.end()) throw std::invalid_argument("一次update只能修改一个section的字段，请拆分调用并指定section");
-          section = found->first;
-        }
-        const auto& fields = std::find_if(sections.begin(), sections.end(), [&](const auto& entry) { return entry.first == section; })->second;
-        if (!owns(fields)) throw std::invalid_argument(section + " 只允许字段 " + json(fields).dump());
-        for (const auto& item : patch.items()) {
-          if (item.key() == "volume" || item.key() == "touch_volume" || item.key() == "idle_volume") Number(patch, item.key().c_str(), 0, 100);
-          else if (item.key() == "mouth") Number(patch, "mouth", 1, 6);
-          else if (item.key() == "scale") {
-            if (!item.value().is_number() || !DisplayScale::Valid(item.value().get<double>()))
-              return Fail("角色缩放必须是 0.1 到 3 之间的数字");
-          } else if (!item.value().is_boolean()) return Fail("设置开关必须为true或false");
-        }
-        request["section"] = section;
-        request["settings"] = patch;
-      } else if (action == "add_watch" || action == "remove_watch") {
-        Fields(args, {"action", "uid"});
-        auto uid = Text(args, "uid", 20);
-        if (uid.empty() || uid[0] == '0' || !std::all_of(uid.begin(), uid.end(), [](unsigned char c) { return c >= '0' && c <= '9'; })) return Fail("请提供有效的B站UID");
-        request["uid"] = uid;
-      } else if (action == "set_shortcut") {
-        Fields(args, {"action", "direction", "shortcut_type", "target"});
-        request["direction"] = Choice(args, "direction", {"up", "right", "down", "left"});
-        const auto type = Choice(args, "shortcut_type", {"application", "folder", "website", "settings", "disabled"});
-        request["shortcut_type"] = type;
-        if (type == "settings" || type == "disabled") {
-          if (args.contains("target")) return Fail("设置面板或禁用入口无需指定目标");
-          request["target"] = "";
-        } else {
-          auto target = Text(args, "target", 2048);
-          if (target.empty()) return Fail("请提供轮盘入口的目标");
-          if (type == "website") target = WebUrl(target);
-          else if (target[0] != '/' && !(target.size() > 2 && std::isalpha(static_cast<unsigned char>(target[0])) && target[1] == ':' && (target[2] == '/' || target[2] == '\\')) && target.compare(0, 2, "\\\\") != 0)
-            return Fail("程序或文件夹入口需要本机绝对路径");
-          request["target"] = target;
-        }
-      } else {
-        Fields(args, {"action", "clothes_id"});
-        const auto id = Number(args, "clothes_id", 0, 2);
-        const auto error = dependencies.command({{"type", "clothes"}, {"id", id}});
-        if (!error.empty()) return Fail(error);
-        return ActionResult(dependencies, action, "clothes");
-      }
-      if (!dependencies.settings) return Fail("设置工具不可用");
-      return dependencies.settings(request, cancelled);
-    }
+    if (call.name == "jpet_settings") return ExecuteSettings(args, dependencies, cancelled);
     for (const auto& [name, section] : GameQueries) if (call.name == name) {
       const std::string type = section;
       json query = {{"section", type}};

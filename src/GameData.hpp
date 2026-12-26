@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstring>
 #include <string>
 #include <fstream>
 #include <vector>
@@ -149,6 +150,51 @@ class GameData {
   rocksdb::DB* db = nullptr;
   rocksdb::WriteOptions writeOptions;
 
+  template <typename T>
+  static std::string EncodeScalar(const T& value) {
+    std::string bytes(sizeof(T), '\0');
+    std::memcpy(bytes.data(), &value, sizeof(T));
+    return bytes;
+  }
+
+  static std::string EncodeBool(bool value) {
+    return std::string(1, value ? '\1' : '\0');
+  }
+
+  template <typename T>
+  static bool DecodeScalar(const std::string& bytes, T& value) {
+    if (bytes.size() != sizeof(T)) return false;
+    std::memcpy(&value, bytes.data(), sizeof(T));
+    return true;
+  }
+
+  static bool DecodeBool(const std::string& bytes, bool& value) {
+    if (bytes.size() != 1 || (bytes[0] != 0 && bytes[0] != 1)) return false;
+    value = bytes[0] == 1;
+    return true;
+  }
+
+  void PutValue(const std::string& key, const std::string& bytes) {
+    auto status = db->Put(writeOptions, key, bytes);
+    if (!status.ok()) {
+      LAppPal::PrintLog(LogLevel::Error, "[GameData]Failed to update %s", key.c_str());
+    }
+  }
+
+  bool ReadValue(const std::string& key, std::string& bytes) {
+    try {
+      std::string stored;
+      auto status = db->Get(rocksdb::ReadOptions(), key, &stored);
+      if (status.ok()) {
+        bytes = stored;
+        return true;
+      }
+    } catch (const std::exception& e) {
+      LAppPal::PrintLog(LogLevel::Debug, "[GameData]Get key failed %s: %s", key.c_str(), e.what());
+    }
+    return false;
+  }
+
   void ImportLegacy(const std::filesystem::path& path) {
     if (!std::filesystem::exists(path)) return;
     // Commit the marker with the data: a crash or failed removal after Write
@@ -173,21 +219,15 @@ class GameData {
     while (offset < data.size()) {
       Entry entry(data, offset);
       switch (entry.type) {
-        case EntryType::TypeInt: {
-          int32_t v = entry.getInt();
-          status = batch.Put(entry.key, rocksdb::Slice(reinterpret_cast<char*>(&v), sizeof(v)));
+        case EntryType::TypeInt:
+          status = batch.Put(entry.key, EncodeScalar(static_cast<int32_t>(entry.getInt())));
           break;
-        }
-        case EntryType::TypeBool: {
-          bool b = entry.getBool();
-          status = batch.Put(entry.key, rocksdb::Slice(reinterpret_cast<char*>(&b), sizeof(b)));
+        case EntryType::TypeBool:
+          status = batch.Put(entry.key, EncodeBool(entry.getBool()));
           break;
-        }
-        case EntryType::TypeFloat: {
-          float f = entry.getFloat();
-          status = batch.Put(entry.key, rocksdb::Slice(reinterpret_cast<char*>(&f), sizeof(f)));
+        case EntryType::TypeFloat:
+          status = batch.Put(entry.key, EncodeScalar(entry.getFloat()));
           break;
-        }
         case EntryType::TypeString:
           status = batch.Put(entry.key, entry.getString());
           break;
@@ -241,8 +281,7 @@ class GameData {
                    const std::map<std::string, std::string>& strings = {}) {
     rocksdb::WriteBatch batch;
     for (const auto& [key, value] : integers) {
-      int32_t stored = value;
-      batch.Put(key, std::string(reinterpret_cast<char*>(&stored), sizeof(stored)));
+      batch.Put(key, EncodeScalar(static_cast<int32_t>(value)));
     }
     for (const auto& [key, value] : strings) batch.Put(key, value);
     auto status = db->Write(writeOptions, &batch);
@@ -250,86 +289,37 @@ class GameData {
   }
 
   void Update(const std::string& key, int32_t value) {
-    auto status = db->Put(writeOptions, key, std::string(reinterpret_cast<char*>(&value), sizeof(int32_t)));
-    if (!status.ok()) {
-      LAppPal::PrintLog(LogLevel::Error, "[GameData]Failed to update %s", key.c_str());
-    }
+    PutValue(key, EncodeScalar(value));
   }
 
   void Update(const std::string& key, bool value) {
-    auto status = db->Put(writeOptions, key, std::string(reinterpret_cast<char*>(&value), sizeof(bool)));
-    if (!status.ok()) {
-      LAppPal::PrintLog(LogLevel::Error, "[GameData]Failed to update %s", key.c_str());
-    }
+    PutValue(key, EncodeBool(value));
   }
 
   void Update(const std::string& key, float value) {
-    auto status = db->Put(writeOptions, key, std::string(reinterpret_cast<char*>(&value), sizeof(float)));
-    if (!status.ok()) {
-      LAppPal::PrintLog(LogLevel::Error, "[GameData]Failed to update %s", key.c_str());
-    }
+    PutValue(key, EncodeScalar(value));
   }
 
   void Update(const std::string& key, const std::string& value) {
-    auto status = db->Put(writeOptions, key, value);
-    if (!status.ok()) {
-      LAppPal::PrintLog(LogLevel::Error, "[GameData]Failed to update %s", key.c_str());
-    }
+    PutValue(key, value);
   }
 
   bool Get(const std::string& key, int32_t& value) {
-    try {
-      std::string v;
-      auto status = db->Get(rocksdb::ReadOptions(), key, &v);
-      if (status.ok()) {
-        value = *reinterpret_cast<int32_t *>(v.data());
-        return true;
-      }
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Debug, "[GameData]Get key failed %s: %s", key.c_str(), e.what());
-    }
-    return false;
+    std::string bytes;
+    return ReadValue(key, bytes) && DecodeScalar(bytes, value);
   }
 
   bool Get(const std::string& key, bool& value) {
-    try {
-      std::string v;
-      auto status = db->Get(rocksdb::ReadOptions(), key, &v);
-      if (status.ok()) {
-        value = *reinterpret_cast<bool *>(v.data());
-        return true;
-      }
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Debug, "[GameData]Get key failed %s: %s", key.c_str(), e.what());
-    }
-    return false;
+    std::string bytes;
+    return ReadValue(key, bytes) && DecodeBool(bytes, value);
   }
 
   bool Get(const std::string& key, float& value) {
-    try {
-      std::string v;
-      auto status = db->Get(rocksdb::ReadOptions(), key, &v);
-      if (status.ok()) {
-        value = *reinterpret_cast<float *>(v.data());
-        return true;
-      }
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Debug, "[GameData]Get key failed %s: %s", key.c_str(), e.what());
-    }
-    return false;
+    std::string bytes;
+    return ReadValue(key, bytes) && DecodeScalar(bytes, value);
   }
 
   bool Get(const std::string& key, std::string& value) {
-    try {
-      std::string v;
-      auto status = db->Get(rocksdb::ReadOptions(), key, &v);
-      if (status.ok()) {
-        value = v;
-        return true;
-      }
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Debug, "[GameData]Get key failed %s: %s", key.c_str(), e.what());
-    }
-    return false;
+    return ReadValue(key, value);
   }
 };
