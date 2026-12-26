@@ -228,12 +228,8 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
     }
     if (!dynamic_initialized) {
       dynamic_ids = std::move(latest_ids);
-      for (const auto& item : *items) {
-        if (BilibiliDynamic::IsLive(item)) continue;
-        dynamic_latest_time =
-            std::max(dynamic_latest_time,
-                     BilibiliDynamic::ExtractPublishedAt(item));
-      }
+      dynamic_latest_time =
+          BilibiliDynamic::LatestNonLivePublishedAt(*items, dynamic_latest_time);
       if (dynamic_ids.size() > 128) {
         dynamic_ids.resize(128);
       }
@@ -272,12 +268,8 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
         dynamic_ids.push_back(id);
       }
     }
-    for (const auto& item : *items) {
-      if (BilibiliDynamic::IsLive(item)) continue;
-      dynamic_latest_time =
-          std::max(dynamic_latest_time,
-                   BilibiliDynamic::ExtractPublishedAt(item));
-    }
+    dynamic_latest_time =
+        BilibiliDynamic::LatestNonLivePublishedAt(*items, dynamic_latest_time);
     while (dynamic_ids.size() > 128) {
       dynamic_ids.erase(dynamic_ids.begin());
     }
