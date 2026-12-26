@@ -6,10 +6,30 @@
 #include <utility>
 
 // Tiny internal byte/text helpers shared by the local web modules (fetch,
-// search, DeepSeek): UTF-8 decode, encode and truncation, hex digits and HTML
-// character references. Each module keeps its own control-character, length
-// and URL validation policy.
+// search, DeepSeek): ASCII, UTF-8, HTML tags and character references.
+// Each module keeps its own control-character and URL validation policy.
 namespace Voice::WebText {
+
+inline bool Space(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+inline std::string Lower(std::string_view s) {
+  std::string out(s);
+  for (auto& c : out) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  return out;
+}
+
+// Find the first unquoted '>' at most 16384 bytes from start. Fetch starts
+// just after '<'; search includes '<' in its limit.
+inline size_t FindTagEnd(std::string_view html, size_t start) {
+  char quote = 0;
+  for (size_t i = start; i < html.size() && i - start <= 16384; ++i) {
+    const char c = html[i];
+    if (quote) { if (c == quote) quote = 0; }
+    else if (c == '\'' || c == '"') quote = c;
+    else if (c == '>') return i;
+  }
+  return std::string_view::npos;
+}
 
 // Decodes the scalar value at pos and advances pos past it. Rejects stray
 // continuation bytes, overlong forms, surrogates, values above U+10FFFF and

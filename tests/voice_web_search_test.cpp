@@ -62,6 +62,14 @@ int main() {
     result = Parse(Entry("https://example.com", maxEntity + " " + overEntity));
     Check(result["results"][0]["title"] == "A " + overEntity, "entity reference length boundary");
 
+    std::string tag = R"(<a title='a > b' data-label="c > d" class='result__a' href='https://example.com')";
+    tag.resize(16384, ' ');  // Search counts from '<' itself.
+    result = Parse(tag + ">Example</a>");
+    Check(result["results"][0]["title"] == "Example", "quoted delimiters at search tag length limit");
+    Error(Page(tag + " >Example</a>"), "search tag one byte over limit");
+    Error(Page(Entry("https://example.com")) + "<br title=\"unfinished>", "unclosed double quote after results");
+    Error(Page(Entry("https://example.com")) + "<br", "missing tag end after results");
+
     result = Parse("<h2><a class='result__a' href='https://one.example'>One</a></h2>"
       "<div class='result__snippet'>First</div><h2><a class='result__a' href='https://two.example'>Two</a></h2>"
       "<div class='result__snippet'>Second</div>");

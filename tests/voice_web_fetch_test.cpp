@@ -57,6 +57,14 @@ int main() {
     Success(result);
     Check(result["content"] == "visible", "raw-text closing name boundary");
 
+    std::string tagBody = R"(p title='a > b' data-label="c > d")";
+    tagBody.resize(16384, ' ');  // Fetch counts from just after '<'.
+    result = Html("<" + tagBody + ">visible</p>");
+    Check(result["content"] == "visible", "quoted delimiters at fetch tag length limit");
+    Error(Html("<" + tagBody + " >visible</p>"), "fetch tag one byte over limit");
+    Error(Html("visible<p title=\"unfinished>text"), "unclosed double quote after readable text");
+    Error(Html("visible<p"), "missing tag end after readable text");
+
     result = Voice::ParseWebPage("  A plain line\n第二行 &amp; <tag>\tend  ", " TEXT/PLAIN ; charset=UTF-8", Url);
     Success(result);
     Check(result["title"] == "" && result["content"] == "A plain line\n第二行 &amp; <tag>\tend", "plain text preserves line breaks and literal markup");
