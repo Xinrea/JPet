@@ -17,6 +17,7 @@
 
 #include <cstdlib>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <string_view>
 
 namespace {
@@ -114,6 +115,58 @@ bool LocalRequest(const httplib::Request& req, httplib::Response& res, int port,
 void JsonError(httplib::Response& res, int status, const std::string& error) {
   res.status = status;
   res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
+}
+
+void SendTaskStatus(httplib::Response& res) {
+  res.set_content(GameManager::GetInstance()->Snapshot()["tasks"].dump(), "application/json");
+}
+
+template <typename MakeCommand>
+auto TaskHandler(MakeCommand makeCommand) {
+  return [makeCommand](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const auto error = GameManager::GetInstance()->Command(makeCommand(req));
+      if (!error.empty()) return JsonError(res, 409, error);
+      SendTaskStatus(res);
+    } catch (const std::exception& e) {
+      JsonError(res, 400, "任务操作失败，请刷新后重试");
+      LAppPal::PrintLog(LogLevel::Warn, "[Tasks]API request failed: %s", e.what());
+    }
+  };
+}
+
+void RegisterTaskRoutes(httplib::Server& server) {
+  server.Get("/api/task", [](const httplib::Request&, httplib::Response& res) {
+    LAppPal::PrintLog(LogLevel::Debug, "GET /api/task");
+    try {
+      SendTaskStatus(res);
+    } catch (const std::exception& e) {
+      res.status = 500;
+      res.set_content(e.what(), "text/plain");
+      LAppPal::PrintLog(LogLevel::Error, "%s", e.what());
+    }
+  });
+
+  const auto byId = [](std::string type) {
+    return TaskHandler([type](const httplib::Request& req) {
+      return nlohmann::json{{"type", type}, {"id", std::stoi(req.path_params.at("id"))}};
+    });
+  };
+  server.Post("/api/task/:id/start", byId("task.start"));
+  server.Post("/api/task/:id/queue", byId("task.queue"));
+  server.Post("/api/task/:id/cancel", byId("task.cancel"));
+
+  server.Post("/api/task/queue/upgrade", TaskHandler([](const httplib::Request&) {
+    return nlohmann::json{{"type", "queue.upgrade"}};
+  }));
+  server.Delete("/api/task/queue/:entryId", TaskHandler([](const httplib::Request& req) {
+    return nlohmann::json{{"type", "queue.remove"}, {"entry_id", std::stoll(req.path_params.at("entryId"))}};
+  }));
+  server.Post("/api/task/queue/:entryId/move", TaskHandler([](const httplib::Request& req) {
+    const auto payload = nlohmann::json::parse(req.body);
+    return nlohmann::json{{"type", "queue.move"}, {"entry_id", std::stoll(req.path_params.at("entryId"))},
+                          {"direction", payload.at("direction").get<int>()}};
+  }));
 }
 
 // Voice settings and chat endpoints share the local-request guard and no-store responses.
@@ -281,10 +334,6 @@ void PanelServer::initSSE() {
   });
 }
 
-nlohmann::json PanelServer::getTaskStatus() {
-  return GameManager::GetInstance()->Snapshot()["tasks"];
-}
-
 void PanelServer::doServe() {
   int port = 8053;
   // A smoke test can run beside the user's app with an isolated profile/port.
@@ -378,70 +427,7 @@ void PanelServer::doServe() {
     res.status = error.empty() ? 200 : 409;
     res.set_content(error.empty() ? "{\"success\":true}" : nlohmann::json{{"error", error}}.dump(), "application/json");
   });
-  server->Get("/api/task",
-              [&](const httplib::Request &req, httplib::Response &res) {
-                LAppPal::PrintLog(LogLevel::Debug, "GET /api/task");
-                try {
-                  auto data = getTaskStatus();
-                  res.set_content(data.dump(), "application/json");
-                } catch (const std::exception &e) {
-                  res.status = 500;
-                  res.set_content(e.what(), "text/plain");
-                  LAppPal::PrintLog(LogLevel::Error, e.what());
-                }
-              });
-  auto taskResponse = [this](httplib::Response& res,
-                             const std::function<std::string()>& action) {
-    try {
-      auto error = action();
-      if (!error.empty()) {
-        res.status = 409;
-        res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
-        return;
-      }
-      res.set_content(getTaskStatus().dump(), "application/json");
-    } catch (const std::exception& e) {
-      res.status = 400;
-      res.set_content(nlohmann::json{{"error", "任务操作失败，请刷新后重试"}}.dump(), "application/json");
-      LAppPal::PrintLog(LogLevel::Warn, "[Tasks]API request failed: %s", e.what());
-    }
-  };
-  server->Post("/api/task/queue/upgrade", [taskResponse](const httplib::Request&,
-                                                      httplib::Response& res) {
-    taskResponse(res, [] { return GameManager::GetInstance()->Command({{"type", "queue.upgrade"}}); });
-  });
-  server->Post("/api/task/:id/start", [taskResponse](const httplib::Request& req,
-                                                   httplib::Response& res) {
-    taskResponse(res, [&] {
-      return GameManager::GetInstance()->Command({{"type", "task.start"}, {"id", std::stoi(req.path_params.at("id"))}});
-    });
-  });
-  server->Post("/api/task/:id/queue", [taskResponse](const httplib::Request& req,
-                                                   httplib::Response& res) {
-    taskResponse(res, [&] {
-      return GameManager::GetInstance()->Command({{"type", "task.queue"}, {"id", std::stoi(req.path_params.at("id"))}});
-    });
-  });
-  server->Delete("/api/task/queue/:entryId", [taskResponse](const httplib::Request& req,
-                                                         httplib::Response& res) {
-    taskResponse(res, [&] {
-      return GameManager::GetInstance()->Command({{"type", "queue.remove"}, {"entry_id", std::stoll(req.path_params.at("entryId"))}});
-    });
-  });
-  server->Post("/api/task/queue/:entryId/move", [taskResponse](const httplib::Request& req,
-                                                           httplib::Response& res) {
-    taskResponse(res, [&] {
-      auto payload = nlohmann::json::parse(req.body);
-      return GameManager::GetInstance()->Command({{"type", "queue.move"},
-          {"entry_id", std::stoll(req.path_params.at("entryId"))}, {"direction", payload.at("direction").get<int>()}});
-    });
-  });
-  server->Post("/api/task/:id/cancel", [taskResponse](const httplib::Request& req,
-                                                    httplib::Response& res) {
-    taskResponse(res, [&] {
-      return GameManager::GetInstance()->Command({{"type", "task.cancel"}, {"id", std::stoi(req.path_params.at("id"))}});
-    });
-  });
+  RegisterTaskRoutes(*server);
   server->Post("/api/config/folder", [](const httplib::Request &req, httplib::Response &res) {
     Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
   });

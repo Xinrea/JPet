@@ -3,7 +3,6 @@
 #include <mutex>
 #include <deque>
 #include <cstdint>
-#include <nlohmann/json.hpp>
 #include "AccountAvatarCache.hpp"
 
 class PanelServer {
@@ -25,8 +24,6 @@ class PanelServer {
   bool DataSinkHandle(httplib::DataSink& sink, uint64_t& cursor);
 
   void doServe();
-
-  nlohmann::json getTaskStatus();
 
  public:
   static PanelServer* GetInstance() {

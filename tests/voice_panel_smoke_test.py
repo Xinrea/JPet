@@ -33,6 +33,31 @@ def request(port, path, payload=None, content_type="application/json", headers=N
         return error.code, json.load(error)
 
 
+def check_task_routes(port):
+    code, tasks = request(port, "/api/task")
+    assert code == 200 and tasks["current"] is None and tasks["queue"] == []
+    # Task IDs use stoi; the same value is a valid (but absent) 64-bit queue entry ID.
+    bad_request = (400, {"error": "任务操作失败，请刷新后重试"})
+    assert request(port, "/api/task/2147483648/start", method="POST") == bad_request
+    assert request(port, "/api/task/queue/2147483648", method="DELETE") == (409, {"error": "该排队任务已开始或已被移除"})
+    code, result = request(port, "/api/task/queue/upgrade", method="POST")
+    assert code == 409 and "星星不足" in result["error"]
+
+    code, tasks = request(port, "/api/task/1/start", method="POST")
+    assert code == 200 and tasks["current"]["id"] == 1
+    assert request(port, "/api/task/1/start", method="POST") == (409, {"error": "已有任务在运行或排队，请加入队列"})
+    code, tasks = request(port, "/api/task/1/queue", method="POST")
+    assert code == 200 and [item["id"] for item in tasks["queue"]] == [1]
+    entry = f'/api/task/queue/{tasks["queue"][0]["entry_id"]}'
+    assert request(port, entry + "/move", {}) == bad_request
+    assert request(port, entry + "/move", {"direction": -1}) == (409, {"error": "已到达队列边界"})
+    code, tasks = request(port, entry, method="DELETE")
+    assert code == 200 and tasks["queue"] == []
+    code, tasks = request(port, "/api/task/1/cancel", method="POST")
+    assert code == 200 and tasks["current"] is None
+    print("PASS task status, actions, queue and request errors")
+
+
 def main(gui=False, app=APP, saved_endpoint=None):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -87,6 +112,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert request(port, "/api/config/voice", changed)[0] == 400
                 print("PASS third-party key stays bound to its endpoint across provider changes")
                 return
+            check_task_routes(port)
             # Invalid scales must be rejected before touching the native window.
             for scale in [0, -1, 0.09, 3.1, None, True, "1"]:
                 code, result = request(port, "/api/config/display", {"green": False, "limit": False, "scale": scale})
