@@ -33,6 +33,24 @@ def request(port, path, payload=None, content_type="application/json", headers=N
         return error.code, json.load(error)
 
 
+def check_game_routes(port):
+    code, profile = request(port, "/api/profile")
+    assert code == 200 and profile["starcnt"] == 0 and "speed" in profile["attributes"]
+    assert profile["clothes"] == {"current": 0, "unlock": [True, False, False]}
+    code, parts = request(port, "/api/parts")
+    assert code == 200 and parts["ParamCloth1"] is True and parts["ParamCloth2"] is False
+    code, achievements = request(port, "/api/achievements")
+    assert code == 200 and achievements["total"] == len(achievements["list"]) > 0
+    assert achievements["unlocked"] == sum(item["unlocked"] for item in achievements["list"])
+
+    assert request(port, "/api/clothes/0", method="POST") == (200, {"success": True})
+    assert request(port, "/api/clothes/1", method="POST") == (409, {"error": "衣装尚未解锁"})
+    assert request(port, "/api/attr/exp", method="POST") == (409, {"error": "无效属性"})
+    assert request(port, "/api/attr/speed", method="DELETE") == (409, {"error": "没有可返还的属性点"})
+    assert request(port, "/api/star", method="POST") == (409, {"error": "五项属性均需达到 53 才能升星"})
+    print("PASS game profile, parts, achievements, clothes and action errors")
+
+
 def check_task_routes(port):
     code, tasks = request(port, "/api/task")
     assert code == 200 and tasks["current"] is None and tasks["queue"] == []
@@ -112,6 +130,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert request(port, "/api/config/voice", changed)[0] == 400
                 print("PASS third-party key stays bound to its endpoint across provider changes")
                 return
+            check_game_routes(port)
             check_task_routes(port)
             # Invalid scales must be rejected before touching the native window.
             for scale in [0, -1, 0.09, 3.1, None, True, "1"]:

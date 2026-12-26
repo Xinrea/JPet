@@ -405,95 +405,12 @@ void LAppDelegate::Run() {
     }
     if (!_isShowing && !_need_snapshot.load()) {
       glfwWaitEventsTimeout(0.1);
-      goto render_end;
-    }
-    noskip = !noskip;
-    int width, height;
-    glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width,
-                      &height);
-
-    static int x, y;
-    if (noskip) {
-      glfwGetWindowPos(_window, &x, &y);
-      _au->Update(x, y, width, height, _mWidth, _mHeight);
-    }
-
-    if ((_windowWidth != width || _windowHeight != height) && width > 0 &&
-        height > 0) {
-      // AppViewの初期化
-      _view->Initialize();
-      // スプライトサイズを再設定
-      _view->ResizeSprite();
-      // サイズを保存しておく
-      _windowWidth = width;
-      _windowHeight = height;
-
-      // ビューポート変更
-#ifndef __APPLE__
-      glViewport(0, 0, width, height);
-#endif
-      LAppLive2DManager::GetInstance()->UpdateViewPort();
-    }
-#ifdef __APPLE__
-    {
-      // Rendering is in pixels; mouse input and sprite layout stay in points.
-      int fw, fh;
-      glfwGetFramebufferSize(_window, &fw, &fh);
-      glViewport(0, 0, fw, fh);
-      LAppLive2DManager::GetInstance()->UpdateViewPort();
-      glfwSwapInterval(isLimit ? 2 : 1);
-    }
-#endif
-
-    // 闲置状态更新
-    if (IsCount) {
-      IdleCount++;
-    }
-    if (IdleCount > 60 * 6)  // 10s under 60fps
-    {
-      SetIdle();
-      LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Idle On");
-    }
-
-    // 鼠标捕捉
-    static double cx, cy;
-    if (noskip) {
-      glfwGetCursorPos(_window, &cx, &cy);
-      // 非拖动状态下，跟随鼠标位置；拖动状态下，通过OnTouchMoved模拟物理效果
-      if (!_captured && !InMotion && DataManager::GetInstance()->IsTracking()) {
-        _view->OnTouchesMoved(static_cast<float>(cx), static_cast<float>(cy));
-      }
-    }
-
-    // 画面の初期化
-    if (!Green) {
-      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     } else {
-      glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+      noskip = !noskip;
+      RenderFrame(noskip);
     }
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glClearDepth(1.0);
 
-    // 時間更新
-    LAppPal::UpdateTime();
-
-    // 描画更新
-    _view->Render();
-
-    // バッファの入れ替え
-#ifdef __APPLE__
-    if (_need_snapshot.load()) doSnapshot();
-#endif
-    glfwSwapBuffers(_window);
-
-#ifndef __APPLE__
-    if (_need_snapshot.load()) {
-      doSnapshot();
-    }
-#endif
-
-  render_end:
-    // Poll for and process events
+    // 隐藏等待后也要处理事件、语音和缩放。
     glfwPollEvents();
     VoiceChat::GetInstance()->Tick(_window);
 
@@ -508,23 +425,6 @@ void LAppDelegate::Run() {
     }
 
     static float scale = _scale;
-    static bool isShowing = false;
-
-    // 设置界面
-    if (_isSetting && !isShowing) {
-      isShowing = true;
-      // std::thread settingThread = SettingWindowThread();
-      // settingThread.detach();
-    }
-    if (!_isSetting) isShowing = false;
-
-    // 启动时刷新缩放，用于消除可能存在的边框残留
-    // static bool scaleRefresh = true;
-    // if (scaleRefresh) {
-    //    if (!IsWindows8Point1OrGreater())glfwSetWindowSize(_window,
-    //    RenderTargetWidth, RenderTargetHeight); scaleRefresh = false;
-    //}
-
     if (scale != _scale) {
       scale = _scale;
       RenderTargetHeight = _scale * DRenderTargetHeight;
@@ -543,6 +443,92 @@ void LAppDelegate::Run() {
   Release();
 
   LAppDelegate::ReleaseInstance();
+}
+
+void LAppDelegate::RenderFrame(bool noskip) {
+  int width, height;
+  glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width,
+                    &height);
+
+  static int x, y;
+  if (noskip) {
+    glfwGetWindowPos(_window, &x, &y);
+    _au->Update(x, y, width, height, _mWidth, _mHeight);
+  }
+
+  if ((_windowWidth != width || _windowHeight != height) && width > 0 &&
+      height > 0) {
+    // AppViewの初期化
+    _view->Initialize();
+    // スプライトサイズを再設定
+    _view->ResizeSprite();
+    // サイズを保存しておく
+    _windowWidth = width;
+    _windowHeight = height;
+
+    // ビューポート変更
+#ifndef __APPLE__
+    glViewport(0, 0, width, height);
+#endif
+    LAppLive2DManager::GetInstance()->UpdateViewPort();
+  }
+#ifdef __APPLE__
+  {
+    // Rendering is in pixels; mouse input and sprite layout stay in points.
+    int fw, fh;
+    glfwGetFramebufferSize(_window, &fw, &fh);
+    glViewport(0, 0, fw, fh);
+    LAppLive2DManager::GetInstance()->UpdateViewPort();
+    glfwSwapInterval(isLimit ? 2 : 1);
+  }
+#endif
+
+  // 闲置状态更新
+  if (IsCount) {
+    IdleCount++;
+  }
+  if (IdleCount > 60 * 6)  // 10s under 60fps
+  {
+    SetIdle();
+    LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]Idle On");
+  }
+
+  // 鼠标捕捉
+  static double cx, cy;
+  if (noskip) {
+    glfwGetCursorPos(_window, &cx, &cy);
+    // 非拖动状态下，跟随鼠标位置；拖动状态下，通过OnTouchMoved模拟物理效果
+    if (!_captured && !InMotion && DataManager::GetInstance()->IsTracking()) {
+      _view->OnTouchesMoved(static_cast<float>(cx), static_cast<float>(cy));
+    }
+  }
+
+  // 画面の初期化
+  if (!Green) {
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  } else {
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+  }
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  glClearDepth(1.0);
+
+  // 時間更新
+  LAppPal::UpdateTime();
+
+  // 描画更新
+  _view->Render();
+
+  // バッファの入れ替え
+#ifdef __APPLE__
+  if (_need_snapshot.load()) doSnapshot();
+#endif
+  glfwSwapBuffers(_window);
+
+#ifndef __APPLE__
+  if (_need_snapshot.load()) {
+    doSnapshot();
+  }
+#endif
 }
 
 bool LAppDelegate::SaveSettings() {
