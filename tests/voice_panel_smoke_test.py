@@ -76,6 +76,23 @@ def check_task_routes(port):
     print("PASS task status, actions, queue and request errors")
 
 
+def check_other_updates(port, config_path):
+    path = "/api/config/other"
+    for track in (False, True):
+        settings = {"track": track, "dropfile": not track}
+        # Unlike the JSON routes, this POST succeeds with an empty body.
+        req = urllib.request.Request(f"http://127.0.0.1:{port}" + path, data=json.dumps(settings).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=1) as response:
+            assert response.status == 200 and response.read() == b""
+        assert request(port, path) == (200, settings)
+        contents = config_path.read_text()
+        for key, value in settings.items():
+            assert re.search(rf"^\s*{key}\s*=\s*{json.dumps(value)}\s*$", contents, re.MULTILINE)
+        assert re.search(r"^\s*extra\s*=\s*7\s*$", contents, re.MULTILINE)
+    print("PASS interaction settings readback, persistence and unrelated fields")
+
+
 def main(gui=False, app=APP, saved_endpoint=None):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -94,6 +111,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
         elif saved_endpoint:
             # Only the presence flag is needed. Never put a test secret in the keychain.
             Path(profile, "jpet.toml").write_text(
+                '[other]\ntrack = "invalid"\ndropfile = false\nextra = 7\n'
                 f'[voice]\nchat_provider = "thirdparty"\nchat_key_thirdparty = true\nchat_base_url = "{saved_endpoint}"\n'
             )
         else:
@@ -119,7 +137,9 @@ def main(gui=False, app=APP, saved_endpoint=None):
             else:
                 raise RuntimeError("Panel server did not start")
             assert code == 200 and not {"api_key", "has_api_key", "workspace_id"} & config.keys()
+            config_path = Path(profile, "jpet.toml")
             if saved_endpoint:
+                assert request(port, "/api/config/other") == (200, {"track": True, "dropfile": False})
                 assert config["chat_keys"]["thirdparty"] and config["chat_base_url"] == saved_endpoint
                 changed = {"chat_provider": "thirdparty", "chat_base_url": "https://new.example.org/v1"}
                 code, result = request(port, "/api/config/voice", changed)
@@ -129,6 +149,9 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert request(port, "/api/config/voice", {"chat_provider": "deepseek"})[0] == 200
                 assert request(port, "/api/config/voice", changed)[0] == 400
                 print("PASS third-party key stays bound to its endpoint across provider changes")
+                # Reading an invalid field falls back without overwriting it on save.
+                assert re.search(r"""^\s*track\s*=\s*["']invalid["']""", config_path.read_text(), re.MULTILINE)
+                check_other_updates(port, config_path)
                 return
             check_game_routes(port)
             check_task_routes(port)
@@ -148,7 +171,6 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert "catalog" not in config and "has_chat_api_key" not in config
             # Mode can be saved before credentials are configured.
             # A save must replace the file, never truncate the last good copy.
-            config_path = Path(profile, "jpet.toml")
             previous = config_path.read_bytes()
             with config_path.open("rb") as old:
                 assert request(port, "/api/config/voice", {"input_mode": "hold"})[1]["input_mode"] == "hold"
@@ -320,7 +342,12 @@ def main(gui=False, app=APP, saved_endpoint=None):
             # An empty shortcut restores the default, saved empty so it follows the platform.
             code, saved = request(port, "/api/config/voice", {"shortcut": ""})
             assert code == 200 and saved["shortcut"] == config["shortcut"] and saved["shortcut_default"] is True
-            assert re.search(r'^\s*shortcut\s*=\s*[\"\'][\"\']', Path(profile, "jpet.toml").read_text(), re.MULTILINE)
+            saved_contents = config_path.read_text()
+            assert re.search(r'^\s*shortcut\s*=\s*[\"\'][\"\']', saved_contents, re.MULTILINE)
+            if not gui:
+                # GET reads track first (creates only [other]), then fills in dropfile.
+                assert not re.search(r"^\s*track\s*=", saved_contents, re.MULTILINE)
+                assert re.search(r"^\s*dropfile\s*=\s*true\s*$", saved_contents, re.MULTILINE)
             assert not re.search(r'^\s*tts_(model|voice)\s*=', contents, re.MULTILINE)
             assert not re.search(r"^\s*(api_key|chat_api_key|provider|engine|has_chat_api_key|has_api_key|workspace_id)\s*=", contents, re.MULTILINE)
             assert re.search(r'^\s*chat_provider\s*=\s*[\"\']deepseek[\"\']', contents, re.MULTILINE)

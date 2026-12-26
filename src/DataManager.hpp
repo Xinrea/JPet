@@ -21,6 +21,8 @@ class DataManager {
   void NormalizeConfig();
   // The [voice] table, created when missing; callers hold gameMutex.
   toml::table& VoiceTable();
+  bool GetOtherFlag(const char* key);
+  void UpdateOtherFlag(const char* key, bool enable);
 
  public:
   ~DataManager() { Save(); };
