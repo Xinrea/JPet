@@ -198,6 +198,8 @@ class LAppDelegate {
    */
   void InitializeCubism();
 
+  void RenderFrame(bool noskip);
+
   /**
    * @brief   CreateShader内部関数 エラーチェック
    */
