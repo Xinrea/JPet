@@ -93,65 +93,29 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
   }
   const auto response =
       BilibiliDynamic::FetchDynamicFeed(request_path, dynamic_headers);
-  if (response.status == 0) {
-    schedule_retry(120);
-    LAppPal::PrintLog(
-        LogLevel::Warn,
-        "[BuffManager]Fetch dynamic failed transport error=%s",
-        response.transport_error.c_str());
-    return;
-  }
-  if (response.status == 412) {
-    const auto cooldown = BilibiliDynamic::MarkRateLimited(now);
-    schedule_retry(cooldown);
-    LAppPal::PrintLog(
-        LogLevel::Warn,
-        "[BuffManager]Dynamic API rate limited with HTTP 412, retry in %ds",
-        cooldown);
-    return;
-  }
-  if (response.status != 200) {
-    schedule_retry(120);
-    LAppPal::PrintLog("[BuffManager]Fetch dynamic failed HTTP %d",
-                      response.status);
-    return;
-  }
-
   try {
-    const auto json = nlohmann::json::parse(response.body);
-    const int code = BilibiliDynamic::BusinessCode(json);
-    if (code == 412 || code == -412) {
-      const auto cooldown = BilibiliDynamic::MarkRateLimited(now);
-      schedule_retry(cooldown);
-      LAppPal::PrintLog(
-          LogLevel::Warn,
-          "[BuffManager]Dynamic API rate limited with code %d, retry in %ds",
-          code, cooldown);
-      return;
-    }
-    if (code != 0) {
-      if (code == -403 || code == -352) {
-        wbi_config_.reset();
+    using BilibiliDynamic::FeedStatus;
+    const auto feed = BilibiliDynamic::HandleFeedResponse(response, now);
+    schedule_retry(feed.status == FeedStatus::RateLimited ? feed.cooldown : 120);
+    if (feed.status != FeedStatus::Ok) {
+      const auto* message = feed.message.c_str();
+      if (feed.status == FeedStatus::TransportError) {
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s transport error=%s",
+                          message, response.transport_error.c_str());
+      } else if (feed.status == FeedStatus::RateLimited) {
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s, retry in %ds",
+                          message, feed.cooldown);
+      } else if (feed.status == FeedStatus::HttpError) {
+        LAppPal::PrintLog("[BuffManager]%s", message);
+      } else {
+        if (feed.status == FeedStatus::InvalidWbi) wbi_config_.reset();
+        LAppPal::PrintLog(LogLevel::Warn, "[BuffManager]%s", message);
       }
-      schedule_retry(120);
-      LAppPal::PrintLog(LogLevel::Warn,
-                        "[BuffManager]Fetch dynamic failed code %d", code);
       return;
     }
 
-    BilibiliDynamic::MarkSuccess();
-    const auto* items = BilibiliDynamic::Items(json);
-    if (items == nullptr) {
-      schedule_retry(120);
-      LAppPal::PrintLog(
-          LogLevel::Warn,
-          "[BuffManager]Dynamic response has no data.items array");
-      return;
-    }
-
-    schedule_retry(120);
     latest_dynamic_ =
-        BilibiliDynamic::LatestNonLivePublishedAt(*items, latest_dynamic_);
+        BilibiliDynamic::LatestNonLivePublishedAt(feed.items, latest_dynamic_);
     is_dynamic_ = dynamic_buff_active();
   } catch (const std::exception& e) {
     schedule_retry(120);

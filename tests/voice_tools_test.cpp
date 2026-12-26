@@ -676,6 +676,53 @@ int main() {
       }
 
       {
+        using namespace BilibiliDynamic;
+        // Fixed, expired deadlines let MarkSuccess clear the streak without sleeping.
+        const auto http = HandleFeedResponse({412, R"({"code":-412})", {}}, 1000);
+        Check(http.status == FeedStatus::RateLimited && http.cooldown == 180 &&
+              RiskFailures() == 1 && IsRateLimited(1179) && !IsRateLimited(1180),
+              "HTTP 412 takes precedence over the body and counts once");
+        Check(HandleFeedResponse({0, "bad", "timeout"}, 1180).status == FeedStatus::TransportError &&
+              HandleFeedResponse({503, R"({"code":0})", {}}, 1180).status == FeedStatus::HttpError,
+              "transport and HTTP errors never parse the body");
+        bool parseFailed = false;
+        try {
+          HandleFeedResponse({200, "bad", {}}, 1180);
+        } catch (const json::parse_error&) {
+          parseFailed = true;
+        }
+        Check(parseFailed, "invalid JSON reaches each caller's parse-error log");
+        const auto status = [](const char* body) {
+          return HandleFeedResponse({200, body, {}}, 1180).status;
+        };
+        Check(status(R"({"code":-403})") == FeedStatus::InvalidWbi &&
+              status(R"({"code":-352})") == FeedStatus::InvalidWbi &&
+              status(R"({"code":403})") == FeedStatus::BusinessError &&
+              status(R"({"code":-101})") == FeedStatus::BusinessError,
+              "only -403 and -352 invalidate WBI");
+        Check(status("{}") == FeedStatus::BusinessError &&
+              status(R"({"code":"0"})") == FeedStatus::BusinessError &&
+              RiskFailures() == 1 && RiskRetryAt() == 1180,
+              "ordinary failures and non-integer codes leave risk state unchanged");
+        const auto positive = HandleFeedResponse({200, R"({"code":412})", "fallback"}, 1180);
+        const auto negative = HandleFeedResponse({200, R"({"code":-412})", {}}, 1780);
+        Check(positive.status == FeedStatus::RateLimited && positive.cooldown == 600 &&
+              negative.status == FeedStatus::RateLimited && negative.cooldown == 1800 &&
+              RiskFailures() == 3 && RiskRetryAt() == 3580,
+              "both business 412 signs advance the shared cooldown exactly once");
+        Check(HandleFeedResponse({200, R"({"code":0})", {}}, 3580).status == FeedStatus::MissingItems &&
+              RiskFailures() == 0 && RiskRetryAt() == 0,
+              "code zero clears expired risk even without data.items");
+        Check(status(R"({"code":0,"data":{"items":{}}})") == FeedStatus::MissingItems &&
+              status(R"({"code":0,"data":{"items":[]}})") == FeedStatus::Ok,
+              "items must be an array but can be empty");
+        const auto feed = HandleFeedResponse(
+            {200, R"({"code":0,"data":{"items":[{"id":42}]}})", "fallback"}, 3580);
+        Check(feed.status == FeedStatus::Ok && ExtractDynamicId(feed.items.at(0)) == "42",
+              "a successful fallback owns its items beyond the response lifetime");
+      }
+
+      {
         // Shared dynamic feed transport helpers stay offline: header lookup and
         // the cpr fallback header derivation from the httplib headers.
         const auto dynamicHeaders = BilibiliDynamic::BuildHeaders(

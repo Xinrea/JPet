@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher } from "svelte";
+  import { requestJsonAction } from "../requestJsonAction.js";
   import { visibleInterval } from "../visibleInterval.js";
   import { Tooltip, Button, Modal } from "flowbite-svelte";
   import { attributeKeys, attributeMeta } from "../attributes.js";
@@ -69,9 +70,7 @@
     if (busy) return;
     busy = true; error = "";
     try {
-      const response = await fetch(url, { method });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "操作失败，请重试");
+      await requestJsonAction(url, { method }, "操作失败，请重试");
       dispatch("refresh");
     } catch (failure) { error = failure.message; }
     finally { busy = false; }

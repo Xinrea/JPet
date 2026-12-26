@@ -145,70 +145,33 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
   }
   const auto response =
       BilibiliDynamic::FetchDynamicFeed(request_path, headers);
-  if (response.status == 0) {
-    dynamic_next_check_at = now + 120;
-    LAppPal::PrintLog("[UserStateWatcher][%s]Fetch dynamic failed",
-                      target.uid.c_str());
-    return;
-  }
-
-  const auto schedule_retry = [&]() {
-    dynamic_retry_at = now + 120;
-    dynamic_next_check_at = dynamic_retry_at;
-  };
-  if (response.status == 412) {
-    BilibiliDynamic::MarkRateLimited(now);
-    schedule_retry();
-    LAppPal::PrintLog(
-        "[UserStateWatcher][%s]Dynamic API rate limited with HTTP 412",
-        target.uid.c_str());
-    return;
-  }
-  if (response.status != 200) {
-    dynamic_retry_at = now + 120;
-    LAppPal::PrintLog("[UserStateWatcher][%s]Fetch dynamic failed HTTP %d",
-                      target.uid.c_str(), response.status);
-    return;
-  }
-
   try {
-    const auto json = nlohmann::json::parse(response.body);
-    const int code = BilibiliDynamic::BusinessCode(json);
-    if (code == 412 || code == -412) {
-      BilibiliDynamic::MarkRateLimited(now);
-      schedule_retry();
-      LAppPal::PrintLog(
-          "[UserStateWatcher][%s]Dynamic API rate limited with code %d",
-          target.uid.c_str(), code);
-      return;
-    }
-    if (code != 0) {
-      if (code == -403 || code == -352) {
+    using BilibiliDynamic::FeedStatus;
+    const auto feed = BilibiliDynamic::HandleFeedResponse(response, now);
+    if (feed.status != FeedStatus::Ok) {
+      if (feed.status == FeedStatus::HttpError ||
+          feed.status == FeedStatus::RateLimited) {
+        dynamic_retry_at = now + 120;
+      }
+      if (feed.status != FeedStatus::HttpError) {
+        dynamic_next_check_at = now + 120;
+      }
+      if (feed.status == FeedStatus::InvalidWbi) {
         _wbi_config.reset();
         wbi_retry_at = 0;
       }
-      dynamic_next_check_at = now + 120;
-      LAppPal::PrintLog("[UserStateWatcher][%s]Fetch dynamic failed code %d",
-                        target.uid.c_str(), code);
-      return;
-    }
-
-    BilibiliDynamic::MarkSuccess();
-    const auto* items = BilibiliDynamic::Items(json);
-    if (items == nullptr) {
-      dynamic_next_check_at = now + 120;
-      LAppPal::PrintLog(
-          "[UserStateWatcher][%s]Dynamic response has no data.items array",
-          target.uid.c_str());
+      LAppPal::PrintLog("[UserStateWatcher][%s]%s", target.uid.c_str(),
+                        feed.message.c_str());
       return;
     }
 
     dynamic_retry_at = 0;
     dynamic_next_check_at =
         now + 120 + BilibiliDynamic::RequestJitter(target.uid);
+    const auto& items = feed.items;
     std::vector<std::string> latest_ids;
-    latest_ids.reserve(std::min(items->size(), size_t{20}));
-    for (const auto& item : *items) {
+    latest_ids.reserve(std::min(items.size(), size_t{20}));
+    for (const auto& item : items) {
       if (BilibiliDynamic::IsLive(item)) {
         continue;
       }
@@ -229,7 +192,7 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
     if (!dynamic_initialized) {
       dynamic_ids = std::move(latest_ids);
       dynamic_latest_time =
-          BilibiliDynamic::LatestNonLivePublishedAt(*items, dynamic_latest_time);
+          BilibiliDynamic::LatestNonLivePublishedAt(items, dynamic_latest_time);
       if (dynamic_ids.size() > 128) {
         dynamic_ids.resize(128);
       }
@@ -240,7 +203,7 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
     const auto previous_ids = dynamic_ids;
 
     std::vector<std::pair<std::string, std::string>> new_notifications;
-    for (const auto& item : *items) {
+    for (const auto& item : items) {
       if (new_notifications.size() >= 5) {
         break;
       }
@@ -269,7 +232,7 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
       }
     }
     dynamic_latest_time =
-        BilibiliDynamic::LatestNonLivePublishedAt(*items, dynamic_latest_time);
+        BilibiliDynamic::LatestNonLivePublishedAt(items, dynamic_latest_time);
     while (dynamic_ids.size() > 128) {
       dynamic_ids.erase(dynamic_ids.begin());
     }

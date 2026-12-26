@@ -115,12 +115,6 @@ inline int BusinessCode(const nlohmann::json& response) {
   return code != nullptr && code->is_number_integer() ? code->get<int>() : -1;
 }
 
-inline const nlohmann::json* Items(const nlohmann::json& response) {
-  const auto* data = ObjectField(response, "data");
-  const auto* items = data == nullptr ? nullptr : AnyField(*data, "items");
-  return items != nullptr && items->is_array() ? items : nullptr;
-}
-
 inline std::string Base64Encode(std::string_view value) {
   static constexpr char alphabet[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -311,6 +305,56 @@ struct DynamicResponse {
   std::string body;
   std::string transport_error;
 };
+
+enum class FeedStatus {
+  Ok, TransportError, HttpError, RateLimited, InvalidWbi, BusinessError,
+  MissingItems
+};
+
+struct FeedResult {
+  FeedStatus status;
+  std::string message;
+  int cooldown = 0;
+  nlohmann::json items = nullptr;
+};
+
+// Account for risk once per response. Callers own retry timing and WBI state,
+// and catch parse exceptions together with errors processing individual items.
+inline FeedResult HandleFeedResponse(const DynamicResponse& response, time_t now) {
+  if (response.status == 0) {
+    return {FeedStatus::TransportError, "Fetch dynamic failed"};
+  }
+  if (response.status == 412) {
+    return {FeedStatus::RateLimited, "Dynamic API rate limited with HTTP 412",
+            MarkRateLimited(now)};
+  }
+  if (response.status != 200) {
+    return {FeedStatus::HttpError,
+            "Fetch dynamic failed HTTP " + std::to_string(response.status)};
+  }
+
+  auto body = nlohmann::json::parse(response.body);
+  const int code = BusinessCode(body);
+  if (code == 412 || code == -412) {
+    return {FeedStatus::RateLimited,
+            "Dynamic API rate limited with code " + std::to_string(code),
+            MarkRateLimited(now)};
+  }
+  if (code != 0) {
+    return {code == -403 || code == -352 ? FeedStatus::InvalidWbi
+                                        : FeedStatus::BusinessError,
+            "Fetch dynamic failed code " + std::to_string(code)};
+  }
+
+  MarkSuccess();
+  if (auto data = body.find("data"); data != body.end()) {
+    auto items = data->find("items");
+    if (items != data->end() && items->is_array()) {
+      return {FeedStatus::Ok, {}, 0, std::move(*items)};
+    }
+  }
+  return {FeedStatus::MissingItems, "Dynamic response has no data.items array"};
+}
 
 // cpr fallback headers derived from the httplib headers used for the httplib
 // request. cpr only receives the cookies the API needs, the same User-Agent and
