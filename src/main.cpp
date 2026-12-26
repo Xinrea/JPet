@@ -9,8 +9,13 @@
 #include "LAppDefine.hpp"
 #include "LAppDelegate.hpp"
 
+#include <CommCtrl.h>
+#include <ShlObj.h>
+#include <Shlwapi.h>
+#include <WebView2.h>
 #include <commdlg.h>
 #include <minidumpapiset.h>
+#include <wil/resource.h>
 #include <filesystem>
 
 #pragma comment(linker, "/entry:\"mainCRTStartup\"")
@@ -18,6 +23,7 @@
     linker,      \
     "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "Shlwapi.lib")
 
 LONG WINAPI unhandled_handler(EXCEPTION_POINTERS* e) {
     const wstring dumpfile = LAppDefine::documentPath + L"/minidump_" VERSION ".dmp";
@@ -135,6 +141,9 @@ int main() {
 
   int exitCode = 0;
   try {
+    auto com = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+    // On early exit, destroy any WebViews before leaving the UI apartment.
+    auto releaseApp = wil::scope_exit([] { LAppDelegate::ReleaseInstance(); });
     if (LAppDelegate::GetInstance()->Initialize() == GL_FALSE) {
       exitCode = 1;
     } else {

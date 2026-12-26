@@ -20,7 +20,7 @@
 #endif
 #include <atomic>
 #include <condition_variable>
-
+#include <memory>
 #include <string>
 
 #include "AudioManager.hpp"
@@ -31,6 +31,7 @@
 
 class LAppView;
 class LAppTextureManager;
+class PanelServer;
 
 /**
  * @brief   アプリケーションクラス。
@@ -121,7 +122,7 @@ class LAppDelegate {
 
   void SetIsSetting(bool s) { _isSetting = s; }
 
-  UserStateManager *GetUserStateManager() { return _us; }
+  UserStateManager *GetUserStateManager() { return _us.get(); }
 
   float GetScale() { return _scale; }
   void SetScale(float s) { _scale = s; }
@@ -198,6 +199,8 @@ class LAppDelegate {
    */
   void InitializeCubism();
 
+  void StopPanelServices();
+
   void RenderFrame(bool noskip);
 
   /**
@@ -233,12 +236,12 @@ class LAppDelegate {
   int _mWidth, _mHeight;
   std::vector<std::string> _followlist;
   AudioManager *_au;
-  UserStateManager *_us;
+  PanelServer *_panelServer = nullptr;  // Non-owning, set while the server is started.
+  std::unique_ptr<GamePanel> _panel;
+  std::unique_ptr<UserStateManager> _us;
 #ifdef _WIN32
   NOTIFYICONDATA nid;
 #endif
-
-  GamePanel *_panel = nullptr;
 
   LAppTextureManager *_textureManager;  ///< テクスチャマネージャー
 

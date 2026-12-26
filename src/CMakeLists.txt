@@ -104,5 +104,6 @@ if(APPLE)
 else()
   target_sources(${APP_NAME} PRIVATE
     main.cpp PlatformWin.cpp AudioManager.cpp WinToastEventHandler.cpp WinToastEventHandler.h
-    GamePanel.cpp CookieWindow.cpp JPet.rc VoicePlatformWin.cpp VoiceEcho.cpp VoiceEcho.hpp VoiceDesktopWin.cpp)
+    GamePanel.cpp CookieWindow.cpp WinWebView.cpp WinWebView.hpp
+    JPet.rc VoicePlatformWin.cpp VoiceEcho.cpp VoiceEcho.hpp VoiceDesktopWin.cpp)
 endif()
