@@ -91,6 +91,17 @@ bash build-scripts/test_achievements_macos.sh
 游戏测试覆盖经验、任务、队列扩容、升星、衣装、存档读写和旧云端存档导入，规则见[游戏规则与存档](game.md)。
 语音协议、原生设置接口与显式联网检查见[语音验证说明](voice-chat.md#验证)。
 
+Windows 可在已配置的构建目录中运行离线窗口测试（将 `build/release` 换成实际目录）：
+
+```powershell
+cmake -S . -B build/release -DJPET_BUILD_WIN_WEBVIEW_TESTS=ON
+cmake --build build/release --config Release --target win_webview_test
+ctest --test-dir build/release -C Release -R '^win_webview$' --output-on-failure
+```
+
+测试使用真实的 Win32 窗口和模拟的 WebView2 加载器，覆盖创建失败、初始化期间关闭和销毁后回调。
+它不访问账号或加载网页。面板显示、登录和点击通知唤起面板仍需在交互式桌面会话中验证。
+
 ## 自动发布
 
 推送版本 tag（例如 `3.0.0` 或 `v3.0.0`）会触发[发布工作流](../.github/workflows/release-build.yml)。

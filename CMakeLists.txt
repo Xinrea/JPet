@@ -373,6 +373,20 @@ if(JPET_BUILD_MODEL_TESTS AND WIN32)
     "${RES_PATH}/joi/ZMCW.model3.json" "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
+option(JPET_BUILD_WIN_WEBVIEW_TESTS "Build offline Win32 WebView window tests" OFF)
+if(JPET_BUILD_WIN_WEBVIEW_TESTS AND WIN32)
+  enable_testing()
+  add_executable(win_webview_test tests/win_webview_test.cpp src/WinWebView.cpp)
+  set_target_properties(win_webview_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+  jpet_configure_assert_test(win_webview_test)
+  target_compile_definitions(win_webview_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  # Use the SDK headers only: the test supplies the loader entry point.
+  target_include_directories(win_webview_test PRIVATE
+    "$<TARGET_PROPERTY:unofficial::webview2::webview2,INTERFACE_INCLUDE_DIRECTORIES>")
+  target_link_libraries(win_webview_test PRIVATE User32 Ole32)
+  add_test(NAME win_webview COMMAND win_webview_test)
+endif()
+
 option(JPET_BUILD_UPDATE_TESTS "Build release selection and checksum tests" OFF)
 option(JPET_BUILD_VOICE_TESTS "Build voice conversation protocol tests" OFF)
 if(JPET_BUILD_VOICE_TESTS)
