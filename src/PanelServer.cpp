@@ -449,6 +449,116 @@ void RegisterNotificationRoutes(httplib::Server& server) {
   });
 }
 
+void RegisterDesktopOpenRoutes(httplib::Server& server) {
+  server.Post("/api/config/folder", [](const httplib::Request&, httplib::Response&) {
+    Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
+  });
+  server.Post("/api/openlink", [](const httplib::Request& req, httplib::Response&) {
+    auto json = nlohmann::json::parse(req.body);
+    Platform::Open(json.at("link").get<std::string>());
+  });
+}
+
+void RegisterConfigRoutes(httplib::Server& server, int port) {
+  server.Get("/api/config/audio", [](const httplib::Request&, httplib::Response& res) {
+    const nlohmann::json json = DataManager::GetInstance()->GetAudio();
+    res.set_content(json.dump(), "application/json");
+  });
+  RegisterVoiceRoutes(server, port);
+  server.Post("/api/config/audio", [](const httplib::Request& req, httplib::Response& res) {
+    LAppPal::PrintLog("POST /api/config/audio");
+    try {
+      auto json = nlohmann::json::parse(req.body);
+      DataManager::GetInstance()->UpdateAudio(json.get<AudioSettings>());
+      res.status = DataManager::GetInstance()->Save() ? 200 : 500;
+    } catch (nlohmann::json::exception& e) {
+      LAppPal::PrintLog("json parse error: %s", e.what());
+      res.status = 400;
+    }
+  });
+
+  server.Get("/api/config/display", [](const httplib::Request&, httplib::Response& res) {
+    bool green = LAppDelegate::GetInstance()->Green;
+    bool limit = LAppDelegate::GetInstance()->isLimit;
+    nlohmann::json resp = {{"green", green},
+                           {"limit", limit},
+                           {"scale", LAppDelegate::GetInstance()->GetScale()}};
+    res.set_content(resp.dump(), "application/json");
+  });
+  server.Post("/api/config/display", [](const httplib::Request& req, httplib::Response& res) {
+    LAppPal::PrintLog("POST /api/config/display");
+    try {
+      const auto json = nlohmann::json::parse(req.body);
+      if (!json.at("scale").is_number() || !DisplayScale::Valid(json.at("scale").get<double>())) {
+        res.status = 400;
+        res.set_content(R"({"error":"角色缩放需在 0.1 到 3 倍之间"})", "application/json");
+        return;
+      }
+      const bool green = json.at("green").get<bool>();
+      const bool limit = json.at("limit").get<bool>();
+      auto* app = LAppDelegate::GetInstance();
+      app->SetGreen(green);
+      app->SetLimit(limit);
+      app->SetScale(json.at("scale"));
+      res.status = app->SaveSettings() ? 200 : 500;
+    } catch (nlohmann::json::exception& e) {
+      LAppPal::PrintLog("json parse error: %s", e.what());
+      res.status = 400;
+    }
+  });
+
+  server.Get("/api/config/other", [](const httplib::Request&, httplib::Response& res) {
+    nlohmann::json resp;
+    resp["track"] = DataManager::GetInstance()->IsTracking();
+    resp["dropfile"] = DataManager::GetInstance()->GetDropFile();
+    res.set_content(resp.dump(), "application/json");
+  });
+  server.Post("/api/config/other", [](const httplib::Request& req, httplib::Response& res) {
+    auto json = nlohmann::json::parse(req.body);
+    DataManager::GetInstance()->IsTracking(json.at("track"));
+    DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
+    res.status = DataManager::GetInstance()->Save() ? 200 : 500;
+  });
+  RegisterNotificationRoutes(server);
+
+  server.Get("/api/config/shortcut", [](const httplib::Request&, httplib::Response& res) {
+    nlohmann::json shortcuts;
+    auto dm = DataManager::GetInstance();
+    for (int i = 0; i < 4; i++) {
+      const auto prefix = "shortcut." + std::to_string(i);
+      shortcuts.push_back({{"type", dm->GetWithDefault(prefix + ".type", 3)},
+                           {"param", dm->GetWithDefault(prefix + ".param", "")}});
+    }
+    res.set_content(shortcuts.dump(), "application/json");
+  });
+  server.Post("/api/config/shortcut/:id", [](const httplib::Request& req, httplib::Response&) {
+    std::string id = req.path_params.at("id");
+    auto json = nlohmann::json::parse(req.body);
+    auto dm = DataManager::GetInstance();
+    dm->SetRaw("shortcut." + id + ".type", json.at("type").get<int>());
+    dm->SetRaw<std::string>("shortcut." + id + ".param", json.at("param").get<std::string>());
+  });
+}
+
+void RegisterBrowseAndSnapshotRoutes(httplib::Server& server) {
+  server.Get("/api/dialog/browse/:type", [](const httplib::Request& req, httplib::Response& res) {
+    const auto& type = req.path_params.at("type");
+    std::wstring path;
+    bool success = false;
+    if (type == "file") {
+      success = LAppPal::BrowseFile(path);
+    } else if (type == "folder") {
+      success = LAppPal::BrowseFolder(path);
+    }
+    nlohmann::json response = {{"success", success}};
+    if (success) response["path"] = LAppPal::WStringToString(path);
+    res.set_content(response.dump(), "application/json");
+  });
+  server.Post("/api/snapshot", [](const httplib::Request&, httplib::Response&) {
+    LAppDelegate::GetInstance()->Snapshot();
+  });
+}
+
 }  // namespace
 
 void PanelServer::Start() {
@@ -517,131 +627,9 @@ void PanelServer::doServe() {
   server->Post("/api/log", HandleWebViewLog);
   RegisterGameRoutes(*server);
   RegisterTaskRoutes(*server);
-  server->Post("/api/config/folder", [](const httplib::Request &req, httplib::Response &res) {
-    Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
-  });
-  server->Post("/api/openlink",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 auto json = nlohmann::json::parse(req.body);
-                 Platform::Open(json.at("link").get<std::string>());
-               });
-  server->Get("/api/config/audio",
-              [](const httplib::Request &req, httplib::Response &res) {
-                const nlohmann::json json = DataManager::GetInstance()->GetAudio();
-                res.set_content(json.dump(), "application/json");
-              });
-  RegisterVoiceRoutes(*server, port);
-  server->Post("/api/config/audio",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 LAppPal::PrintLog("POST /api/config/audio");
-                 try {
-                   auto json = nlohmann::json::parse(req.body);
-                   DataManager::GetInstance()->UpdateAudio(json.get<AudioSettings>());
-                   res.status = DataManager::GetInstance()->Save() ? 200 : 500;
-                 } catch (nlohmann::json::exception &e) {
-                   LAppPal::PrintLog("json parse error: %s", e.what());
-                   res.status = 400;
-                 }
-               });
-  server->Get("/api/config/display", [](const httplib::Request &req,
-                                        httplib::Response &res) {
-    bool green = LAppDelegate::GetInstance()->Green;
-    bool limit = LAppDelegate::GetInstance()->isLimit;
-    nlohmann::json resp = {{"green", green},
-                           {"limit", limit},
-                           {"scale", LAppDelegate::GetInstance()->GetScale()}};
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Post("/api/config/display",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 LAppPal::PrintLog("POST /api/config/display");
-                 try {
-                   const auto json = nlohmann::json::parse(req.body);
-                   if (!json.at("scale").is_number() || !DisplayScale::Valid(json.at("scale").get<double>())) {
-                     res.status = 400;
-                     res.set_content(R"({"error":"角色缩放需在 0.1 到 3 倍之间"})", "application/json");
-                     return;
-                   }
-                   const bool green = json.at("green").get<bool>();
-                   const bool limit = json.at("limit").get<bool>();
-                   auto* app = LAppDelegate::GetInstance();
-                   app->SetGreen(green);
-                   app->SetLimit(limit);
-                   app->SetScale(json.at("scale"));
-                   res.status = app->SaveSettings() ? 200 : 500;
-                 } catch (nlohmann::json::exception &e) {
-                   LAppPal::PrintLog("json parse error: %s", e.what());
-                   res.status = 400;
-                 }
-               });
-  server->Get("/api/config/other", [](const httplib::Request &req,
-                                      httplib::Response &res) {
-    nlohmann::json resp;
-    resp["track"] =  DataManager::GetInstance()->IsTracking();
-    resp["dropfile"] = DataManager::GetInstance()->GetDropFile();
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Post("/api/config/other", [](const httplib::Request &req, httplib::Response &res) {
-    auto json = nlohmann::json::parse(req.body);
-    DataManager::GetInstance()->IsTracking(json.at("track"));
-    DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
-    res.status = DataManager::GetInstance()->Save() ? 200 : 500;
-  });
-  RegisterNotificationRoutes(*server);
-  server->Get("/api/config/shortcut", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-    nlohmann::json shortcuts;
-    auto dm = DataManager::GetInstance();
-    // contain 4 items
-    for (int i = 0; i < 4; i++) {
-      shortcuts.push_back(
-          {{"type",
-            dm->GetWithDefault("shortcut." + std::to_string(i) + ".type", 3)},
-           {"param", dm->GetWithDefault(
-                         "shortcut." + std::to_string(i) + ".param", "")}});
-    }
-    res.set_content(shortcuts.dump(), "application/json");
-  });
-  server->Post("/api/config/shortcut/:id",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 string id = req.path_params.at("id");
-                 auto json = nlohmann::json::parse(req.body);
-                 auto dm = DataManager::GetInstance();
-                 dm->SetRaw("shortcut." + id + ".type", json.at("type").get<int>());
-                 dm->SetRaw<string>("shortcut." + id + ".param", json.at("param").get<string>());
-               });
-  server->Get("/api/dialog/browse/:type",
-              [](const httplib::Request &req, httplib::Response &res) {
-                string t = req.path_params.at("type");
-                nlohmann::json response;
-                wstring path;
-                if (t == "file") {
-                  if (LAppPal::BrowseFile(path)) {
-                    response["success"] = true;
-                    response["path"] = LAppPal::WStringToString(path);
-                  } else {
-                    response["success"] = false;
-                  }
-                  res.set_content(response.dump(), "application/json");
-                  return;
-                }
-                if (t == "folder") {
-                  if (LAppPal::BrowseFolder(path)) {
-                    response["success"] = true;
-                    response["path"] = LAppPal::WStringToString(path);
-                  } else {
-                    response["success"] = false;
-                  }
-                  res.set_content(response.dump(), "application/json");
-                  return;
-                }
-                response["success"] = false;
-                res.set_content(response.dump(), "application/json");
-              });
-  server->Post("/api/snapshot", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-      LAppDelegate::GetInstance()->Snapshot();
-  });
+  RegisterDesktopOpenRoutes(*server);
+  RegisterConfigRoutes(*server, port);
+  RegisterBrowseAndSnapshotRoutes(*server);
   RegisterUpdateRoutes(*server);
 
   server->Delete("/api/account", [&](const httplib::Request &req,

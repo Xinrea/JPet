@@ -76,15 +76,35 @@ def check_task_routes(port):
     print("PASS task status, actions, queue and request errors")
 
 
+def post_empty(port, path, settings):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}" + path, data=json.dumps(settings).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1) as response:
+        assert response.status == 200 and response.read() == b""
+
+
+def check_config_routes(port):
+    audio = {"volume": 20, "mute": False, "touch_volume": 100, "touch_audio": True,
+             "idle_volume": 100, "idle_audio": True}
+    assert request(port, "/api/config/audio") == (200, audio)
+    audio.update(volume=37, mute=True, touch_volume=41, touch_audio=False, idle_volume=63)
+    post_empty(port, "/api/config/audio", audio)
+    assert request(port, "/api/config/audio") == (200, audio)
+
+    shortcuts = [{"type": 3, "param": ""} for _ in range(4)]
+    assert request(port, "/api/config/shortcut") == (200, shortcuts)
+    shortcuts[2] = {"type": 4, "param": "smoke"}
+    post_empty(port, "/api/config/shortcut/2", shortcuts[2])
+    assert request(port, "/api/config/shortcut") == (200, shortcuts)
+    assert request(port, "/api/dialog/browse/unknown") == (200, {"success": False})
+    print("PASS audio and shortcut defaults, updates and unknown browse type")
+
+
 def check_other_updates(port, config_path):
     path = "/api/config/other"
     for track in (False, True):
         settings = {"track": track, "dropfile": not track}
-        # Unlike the JSON routes, this POST succeeds with an empty body.
-        req = urllib.request.Request(f"http://127.0.0.1:{port}" + path, data=json.dumps(settings).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=1) as response:
-            assert response.status == 200 and response.read() == b""
+        post_empty(port, path, settings)
         assert request(port, path) == (200, settings)
         contents = config_path.read_text()
         for key, value in settings.items():
@@ -155,6 +175,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 return
             check_game_routes(port)
             check_task_routes(port)
+            check_config_routes(port)
             # Invalid scales must be rejected before touching the native window.
             for scale in [0, -1, 0.09, 3.1, None, True, "1"]:
                 code, result = request(port, "/api/config/display", {"green": False, "limit": False, "scale": scale})
