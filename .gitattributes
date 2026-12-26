@@ -1,0 +1,3 @@
+# ONNX protobufs can start with long runs of text. Never translate their line endings.
+resources/models/**/*.onnx binary
+resources/models/**/*.data binary

@@ -118,7 +118,7 @@ struct OnnxModel::Impl {
 OnnxModel::OnnxModel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 OnnxModel::~OnnxModel() = default;
 
-std::unique_ptr<OnnxModel> OnnxModel::Load(const std::string& path, std::string& error) {
+std::unique_ptr<OnnxModel> OnnxModel::Load(const std::string& path, std::string& error, int threads) {
   const auto& runtime = LoadRuntime();
   if (!runtime.api) { error = runtime.error; return nullptr; }
   auto impl = std::make_unique<Impl>();
@@ -127,8 +127,11 @@ std::unique_ptr<OnnxModel> OnnxModel::Load(const std::string& path, std::string&
   OrtSessionOptions* options = nullptr;
   std::string detail;
   bool failed = impl->Failed(api->CreateSessionOptions(&options), detail);
-  // Small models: one thread each keeps inference off the other cores.
-  if (!failed) failed = impl->Failed(api->SetIntraOpNumThreads(options, 1), detail) ||
+  // Turn detection stays single-threaded. Larger synthesis sessions should
+  // yield their worker threads between sentences and during microphone input.
+  if (!failed && threads > 1)
+    failed = impl->Failed(api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"), detail);
+  if (!failed) failed = impl->Failed(api->SetIntraOpNumThreads(options, threads), detail) ||
       impl->Failed(api->SetInterOpNumThreads(options, 1), detail) ||
       impl->Failed(api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL), detail);
 #ifdef _WIN32

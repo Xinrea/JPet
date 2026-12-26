@@ -126,10 +126,10 @@
       audioError = "无法打开麦克风权限设置，请重试。";
     } finally { micBusy = false; }
   }
-  // Local speech recognition (SenseVoice) and synthesis (Qwen3-TTS) models, downloaded on demand.
+  // Only microphone recognition (SenseVoice) is downloaded on demand.
   let modelBusy = false, modelError = "";
   $: speechModel = voiceStatus?.speech_model;
-  const megabytes = value => (Number(value || 0) / 1048576).toFixed(0);
+  const megabytes = value => (Number(value || 0) / 1000000).toFixed(0);
   $: modelPercent = speechModel?.total > 0 ? Math.min(100, Math.floor(100 * speechModel.received / speechModel.total)) : 0;
   async function speechModelAction(action) {
     modelBusy = true; modelError = "";
@@ -362,15 +362,15 @@
       <p class="setting-help">轴伊的回复从所选扬声器播放。插拔设备后可<button type="button" class="link-button" on:click={refreshDevices} disabled={devicesRefreshing}>{devicesRefreshing ? "刷新中…" : "刷新设备列表"}</button>；所选设备未连接时暂用系统默认。</p>
       {#if audioError}<p class="feedback error" role="alert">{audioError}</p>{/if}
       <div class="voice-tool">
-        {#if speechModel?.state === "ready"}<strong>本机语音模型已就绪</strong><p class="setting-help">你的语音只在本机识别（SenseVoice），轴伊的声音在本机合成（Qwen3-TTS），都不会上传。模型约占 1.5 GB 磁盘，对话时约占 3 GB 内存，空闲两分钟后释放。</p>
-          <Button size="xs" color="alternative" on:click={() => speechModelAction("remove")} disabled={modelBusy}>删除模型</Button>
-        {:else if speechModel?.state === "downloading"}<strong>正在下载语音模型 · {modelPercent}%</strong>
+        {#if speechModel?.state === "ready"}<strong>语音识别模型已就绪</strong><p class="setting-help">语音识别和合成都在本机进行。删除识别模型后仍可用内置的轴伊声音朗读文字回复。</p>
+          <Button size="xs" color="alternative" on:click={() => speechModelAction("remove")} disabled={modelBusy}>删除识别模型</Button>
+        {:else if speechModel?.state === "downloading"}<strong>正在下载语音识别模型 · {modelPercent}%</strong>
           <div class="model-progress-row">
             <progress class="model-progress" value={speechModel.received || 0} max={speechModel.total || 1} aria-label="语音模型下载进度"></progress>
             <Button size="xs" color="alternative" on:click={() => speechModelAction("cancel")} disabled={modelBusy}>取消</Button>
           </div>
           <p class="setting-help">{megabytes(speechModel.received)} / {megabytes(speechModel.total)} MB</p>
-        {:else}<strong>需要先下载本机语音模型</strong><p class="setting-help">语音识别与轴伊的声音合成共约 1.5 GB，下载一次即可，都在本机运行。</p>
+        {:else}<strong>使用麦克风需下载语音识别模型</strong><p class="setting-help">SenseVoice 约 237 MB，只需下载一次。轴伊的声音已内置，朗读文字回复无需下载。</p>
           {#if speechModel?.error}<p class="feedback error">{speechModel.error}</p>{/if}
           <Button size="xs" on:click={() => speechModelAction("download")} disabled={modelBusy}>下载模型</Button>
         {/if}

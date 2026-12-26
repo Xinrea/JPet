@@ -26,7 +26,7 @@ class VoiceChat {
   }
   bool IsBusy() const;
   // A typed message from the panel's chat; answered by the next Tick in text,
-  // and also spoken when `speak` is set and the local speech models are installed.
+  // and also spoken with the bundled voice when `speak` is set.
   bool SendText(const std::string& text, bool speak, std::string& error);
   void StopReply() { stopRequested_ = true; }
   // While the panel records a new shortcut, the saved one must not start voice
@@ -34,8 +34,7 @@ class VoiceChat {
   void SuspendShortcut(bool active) {
     shortcutSuspendedUntil_ = active ? (Clock::now() + std::chrono::seconds(30)).time_since_epoch().count() : 0;
   }
-  // Local speech recognition and synthesis models, managed as one download:
-  // download, cancel or remove them.
+  // Only recognition is downloadable. Synthesis ships with the application.
   bool SpeechModelAction(const std::string& action, std::string& error);
   nlohmann::json SpeechModelStatus();
   // Models of a chat service for the settings panel ({provider, base_url?,
@@ -62,8 +61,7 @@ class VoiceChat {
   bool StartPipeline(Voice::CascadeConfig config, nlohmann::json tools, bool voice);
   void PlayReply(const std::string& pcm);
   void SubmitTools(const std::vector<Voice::ToolCall>& calls);
-  std::vector<Voice::SpeechModelStore*> ModelStores();  // Recognition, synthesis.
-  bool SpeechModelsInstalled();
+  Voice::SpeechModelStore& RecognitionModel();
   std::unique_ptr<Voice::Platform> platform_;
   std::unique_ptr<Voice::ToolExecutor> tools_;
   Voice::History history_;
@@ -73,7 +71,7 @@ class VoiceChat {
   std::unique_ptr<Voice::SmartTurn> smartTurn_;
   std::string turnModelError_;
   std::once_flag modelStoreOnce_;
-  std::unique_ptr<Voice::SpeechModelStore> recognitionModel_, synthesisModel_;
+  std::unique_ptr<Voice::SpeechModelStore> recognitionModel_;
   // Loaded on the pipeline's recognition worker on first use (about a second).
   std::mutex recognizerMutex_;
   std::unique_ptr<Voice::LocalRecognizer> localRecognizer_;

@@ -40,8 +40,7 @@
   $: waiting = replying && (!last || last.role !== "assistant" || last.state !== "pending" || !last.text);
   $: statusError = status.state === "error" && status.message !== dismissedError ? status.message : "";
   // Spoken replies need the local speech models; without them replies are text only.
-  $: speechMissing = speak && status.speech_model && status.speech_model.state !== "ready";
-  $: speakLabel = !speak ? "朗读回复：已关闭" : speechMissing ? "朗读回复：已开启，下载本机语音模型后生效" : "朗读回复：已开启";
+  $: speakLabel = speak ? "朗读回复：已开启" : "朗读回复：已关闭";
 
   function dateLabel(timestamp) {
     return new Date(timestamp * 1000).toLocaleString("zh-CN", {
@@ -227,7 +226,7 @@
       </div>
     {/if}
     <div class="composer-box">
-      <button type="button" class="speak-toggle" class:off={!speak} class:pending={speechMissing} aria-pressed={speak} aria-label={speakLabel} title={speakLabel} on:click={toggleSpeak}><UiIcon name={speak ? "sound" : "mute"} size={18} /></button>
+      <button type="button" class="speak-toggle" class:off={!speak} aria-pressed={speak} aria-label={speakLabel} title={speakLabel} on:click={toggleSpeak}><UiIcon name={speak ? "sound" : "mute"} size={18} /></button>
       <label class="sr-only" for="chat-input">给轴伊发消息</label>
       <textarea id="chat-input" bind:this={input} bind:value={draft} rows="1" maxlength="2000" placeholder="给轴伊发消息…" on:keydown={onKeydown} on:input={resize}></textarea>
       {#if replying && !draft.trim()}
@@ -237,7 +236,7 @@
       {/if}
       <button type="button" class="settings-button" aria-haspopup="dialog" aria-label="语音对话设置" title="语音对话设置" on:click={() => voiceSettingsOpen = true}><UiIcon name="settings" size={18} /></button>
     </div>
-    <p class="composer-hint">Enter 发送 · Shift+Enter 换行{replying ? " · 发送新消息会打断当前回复" : ""}{speechMissing ? " · 下载本机语音模型后才会朗读回复" : ""}</p>
+    <p class="composer-hint">Enter 发送 · Shift+Enter 换行{replying ? " · 发送新消息会打断当前回复" : ""}</p>
   </form>
 </section>
 
@@ -314,7 +313,6 @@
   .settings-button:hover { background: #e6f0d6; }
   .speak-toggle { display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 11px; color: var(--green-ink); border: 1px solid #dce3d1; background: var(--green-soft); }
   .speak-toggle:hover { background: #e6f0d6; }
-  .speak-toggle.pending { opacity: .6; }
   .speak-toggle.off { color: var(--muted); border-color: #e6e1da; background: #f6f4f0; }
   .speak-toggle.off:hover { background: #efebe5; }
   .stop-square { width: 12px; height: 12px; border-radius: 3px; background: var(--ink); }

@@ -1,0 +1,43 @@
+JPet — 轴伊 / Joi, balanced v7 (non-commercial use only)
+
+ZipVoice-Distill by the k2-fsa ZipVoice authors
+https://huggingface.co/k2-fsa/ZipVoice/tree/889dd609a42f0de9cf9aac335eae42677becb1b9/zipvoice_distill
+License: Creative Commons Attribution-NonCommercial (CC BY-NC), per the model card:
+https://huggingface.co/k2-fsa/ZipVoice#4-license
+https://creativecommons.org/licenses/by-nc/4.0/
+JPet uses the INT8 text encoder and an adapted flow decoder with modified
+speaker biases, asymmetric 4-bit weight groups and FP16 storage.
+The Apache license for upstream source code does not cover these weights.
+
+Joi's voice and the derived reference features are included by permission
+for use with JPet. They are not licensed under JPet's MIT code license.
+Do not extract or reuse the voice for other purposes.
+轴伊音色及参考特征已获授权随 JPet 分发，仅供 JPet 非商业使用。
+
+Mandarin pronunciation data generated with pypinyin 0.55.0:
+https://github.com/mozillazg/python-pinyin (see pypinyin-LICENSE.txt).
+
+Vocos mel 24 kHz — https://huggingface.co/charactr/vocos-mel-24khz
+JPet exports the vocoder and inverse STFT to ONNX with FP16 weight storage.
+
+MIT License
+
+Copyright (c) 2023 Charactr Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
