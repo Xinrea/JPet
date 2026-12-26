@@ -46,7 +46,7 @@ jobs:
           - os: windows-2022
             platform: windows-x64
             triplet: x64-windows-release
-          - os: macos-14
+          - os: macos-15
             platform: macos-arm64
             triplet: arm64-osx-release
     runs-on: ${{ matrix.os }}
