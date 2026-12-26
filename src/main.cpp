@@ -15,6 +15,7 @@
 #include <WebView2.h>
 #include <commdlg.h>
 #include <minidumpapiset.h>
+#include <wil/resource.h>
 #include <filesystem>
 
 #pragma comment(linker, "/entry:\"mainCRTStartup\"")
@@ -140,6 +141,9 @@ int main() {
 
   int exitCode = 0;
   try {
+    auto com = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+    // On early exit, destroy any WebViews before leaving the UI apartment.
+    auto releaseApp = wil::scope_exit([] { LAppDelegate::ReleaseInstance(); });
     if (LAppDelegate::GetInstance()->Initialize() == GL_FALSE) {
       exitCode = 1;
     } else {

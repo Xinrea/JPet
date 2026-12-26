@@ -97,6 +97,8 @@ LAppDelegate *LAppDelegate::GetInstance() {
 
 void LAppDelegate::ReleaseInstance() {
   if (s_instance != NULL) {
+    // Initialization or Run may have failed before the normal Release().
+    if (s_instance->_panelServer) s_instance->StopPanelServices();
     delete s_instance;
   }
 
@@ -285,22 +287,19 @@ bool LAppDelegate::Initialize() {
 
   srand(time(NULL));
 
-  // Start panel server
-  if (!std::getenv("JPET_SMOKE_TEST")) {
-    auto panelServer = PanelServer::GetInstance();
-    panelServer->Start();
-  }
+  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
+  _panelServer = PanelServer::GetInstance();
+  _panelServer->Start();
 
   // Init Game Panel
-  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
 #ifdef _WIN32
-  _panel = new GamePanel(hwnd, GetModuleHandle(NULL));
+  _panel = std::make_unique<GamePanel>(hwnd, GetModuleHandle(NULL));
 #else
-  _panel = new GamePanel();
+  _panel = std::make_unique<GamePanel>();
 #endif
   if (std::getenv("JPET_AUTO_SHOW_PANEL")) _panel->ForceShow();
   // 用户状态管理初始化
-  _us = new UserStateManager(DynamicNotify, LiveNotify);
+  _us = std::make_unique<UserStateManager>(DynamicNotify, LiveNotify);
 #ifdef _WIN32
   _us->Init(_followlist, hwnd);
 #else
@@ -345,17 +344,22 @@ void LAppDelegate::SetLimit(bool limit) {
 #endif
 }
 
-void LAppDelegate::Release() {
+void LAppDelegate::StopPanelServices() {
   VoiceChat::GetInstance()->Stop();
   UpdateManager::GetInstance()->Stop();
   if (!std::getenv("JPET_SMOKE_TEST")) GameManager::GetInstance()->Stop();
-  PanelServer::GetInstance()->Stop();
-  delete _us;
-  _us = nullptr;
+  if (_panelServer) _panelServer->Stop();
+  _panelServer = nullptr;
+  _us.reset();  // Joins the watcher before destroying its cookie window.
+}
+
+void LAppDelegate::Release() {
+  StopPanelServices();
 #ifdef __APPLE__
   MacDesktop::Shutdown();
-  delete _panel;
-  _panel = nullptr;
+#endif
+  _panel.reset();
+#ifdef __APPLE__
   // All GL resources must be destroyed while their context still exists.
   glfwMakeContextCurrent(_window);
   LAppLive2DManager::ReleaseInstance();
@@ -375,7 +379,6 @@ void LAppDelegate::Release() {
   delete _view;
   _au->Release();
   _au->ReleaseInstance();
-  _panel->Close();
   // リソースを解放
   LAppLive2DManager::ReleaseInstance();
 
@@ -570,7 +573,6 @@ LAppDelegate::LAppDelegate()
       _mHeight(0),
       _mWidth(0),
       _au(NULL),
-      _us(NULL),
       _isLive(false),
       _isSetting(false),
       _timeSetting(1),
@@ -721,7 +723,7 @@ void LAppDelegate::OnTrayClickCallBack(GLFWwindow *window, int b, uintptr_t w) {
       }
       case IDM_SET: {
         _isSetting = true;
-        _panel->Show();
+        ShowPanel();
         break;
       }
       case IDM_EXIT: {
