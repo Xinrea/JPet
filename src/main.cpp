@@ -9,6 +9,10 @@
 #include "LAppDefine.hpp"
 #include "LAppDelegate.hpp"
 
+#include <CommCtrl.h>
+#include <ShlObj.h>
+#include <Shlwapi.h>
+#include <WebView2.h>
 #include <commdlg.h>
 #include <minidumpapiset.h>
 #include <filesystem>
@@ -18,6 +22,7 @@
     linker,      \
     "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "Shlwapi.lib")
 
 LONG WINAPI unhandled_handler(EXCEPTION_POINTERS* e) {
     const wstring dumpfile = LAppDefine::documentPath + L"/minidump_" VERSION ".dmp";
