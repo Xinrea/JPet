@@ -230,7 +230,18 @@ json List(const json& items, size_t offset, size_t limit, const std::function<js
   if (truncated) result["notice"] = "结果较长，已省略部分条目；请减小limit或翻页";
   return result;
 }
-// Pages a list the API returns in full.
+// Pagination metadata for endpoints where the API pages server-side and
+// reports an integer total; a missing or non-integer total leaves only `page`.
+json PageMeta(int64_t page, int64_t limit, const json& total) {
+  json meta = {{"page", page}};
+  if (total.is_number_integer()) {
+    meta["total"] = total;
+    meta["has_more"] = page * limit < total.get<int64_t>();
+  }
+  return meta;
+}
+// Pages a list the API returns in full. has_more counts the rows actually
+// returned, so a result cut by the byte budget still reports the remaining items.
 json Slice(const json& items, int64_t page, int64_t limit, const std::function<json(const json&)>& project) {
   const auto total = items.is_array() ? items.size() : 0;
   const auto offset = static_cast<size_t>((page - 1) * limit);
@@ -384,12 +395,7 @@ json Session::Run() {
     result.update(List(At(body, "data.replies"), 0, limit, [](const json& item) {
       return Pick(item, {"user=member.uname", "mid=member.mid", "content=content.message", "likes=like", "replies=rcount", "time=ctime"}, 500);
     }));
-    const auto total = At(body, "data.page.count");
-    result["page"] = page;
-    if (total.is_number_integer()) {
-      result["total"] = total;
-      result["has_more"] = page * limit < total.get<int64_t>();
-    }
+    result.update(PageMeta(page, limit, At(body, "data.page.count")));
   } else if (action_ == "related_videos") {
     result.update(List(At(Call(Url(Api, "/x/web-interface/archive/related", VideoParams())), "data"), 0, limit, VideoItem));
   } else if (action_ == "user_info") {
@@ -402,12 +408,7 @@ json Session::Run() {
   } else if (action_ == "user_videos") {
     const auto body = Call(Url(Api, "/x/space/arc/list", {{"mid", mid}, {"pn", page}, {"ps", limit}}), "https://space.bilibili.com/" + mid + "/video");
     result.update(List(At(body, "data.archives"), 0, limit, VideoItem));
-    const auto total = At(body, "data.page.count");
-    result["page"] = page;
-    if (total.is_number_integer()) {
-      result["total"] = total;
-      result["has_more"] = page * limit < total.get<int64_t>();
-    }
+    result.update(PageMeta(page, limit, At(body, "data.page.count")));
   } else if (action_ == "user_dynamics") {
     const auto body = Call(Api + BilibiliDynamic::BuildSignedFeedPath(mid, WbiKeys()), "https://space.bilibili.com/" + mid + "/dynamic");
     result.update(List(At(body, "data.items"), 0, limit, DynamicItem));
@@ -456,12 +457,7 @@ json Session::Run() {
   } else if (action_ == "followings") {
     const auto body = Call(Url(Api, "/x/relation/followings", {{"vmid", uid_}, {"pn", page}, {"ps", limit}, {"order", "desc"}}));
     result.update(List(At(body, "data.list"), 0, limit, UserItem));
-    const auto total = At(body, "data.total");
-    result["page"] = page;
-    if (total.is_number_integer()) {
-      result["total"] = total;
-      result["has_more"] = page * limit < total.get<int64_t>();
-    }
+    result.update(PageMeta(page, limit, At(body, "data.total")));
   }
   return result;
 }

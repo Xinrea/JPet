@@ -3,10 +3,12 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 
 // Tiny internal byte/text helpers shared by the local web modules (fetch,
-// search, DeepSeek): UTF-8 decode, encode and truncation plus hex digits. Each
-// module keeps its own control-character, length and URL validation policy.
+// search, DeepSeek): UTF-8 decode, encode and truncation, hex digits and HTML
+// character references. Each module keeps its own control-character, length
+// and URL validation policy.
 namespace Voice::WebText {
 
 // Decodes the scalar value at pos and advances pos past it. Rejects stray
@@ -52,6 +54,43 @@ inline int Hex(unsigned char c) {
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
+}
+
+// Decodes HTML character references in one pass, so "&amp;lt;" yields the
+// literal text "&lt;". The ';' must be within 32 bytes after '&'. Unknown names
+// and malformed or out-of-range numbers stay literal. The caller's append
+// function handles surrogates and control characters.
+template <typename Append>
+inline std::string DecodeEntities(std::string_view s, Append append) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '&') { out += s[i]; continue; }
+    size_t end = i + 1;
+    while (end < s.size() && end - i <= 32 && s[end] != ';') ++end;
+    if (end == s.size() || end - i > 32) { out += '&'; continue; }
+    const auto entity = s.substr(i + 1, end - i - 1);
+    unsigned cp = 0;
+    bool decoded = false;
+    if (!entity.empty() && entity.front() == '#') {
+      size_t pos = 1;
+      const unsigned base = pos < entity.size() && (entity[pos] == 'x' || entity[pos] == 'X') ? (++pos, 16) : 10;
+      decoded = pos < entity.size();
+      for (; decoded && pos < entity.size(); ++pos) {
+        const int digit = Hex(entity[pos]);
+        if (digit < 0 || static_cast<unsigned>(digit) >= base || cp > (0x10ffffu - digit) / base) decoded = false;
+        else cp = cp * base + digit;
+      }
+    } else {
+      static const std::pair<std::string_view, unsigned> named[] = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 160},
+        {"ndash", 0x2013}, {"mdash", 0x2014}, {"hellip", 0x2026}, {"lsquo", 0x2018}, {"rsquo", 0x2019},
+        {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"copy", 169}, {"reg", 174}
+      };
+      for (const auto& entry : named) if (entity == entry.first) { cp = entry.second; decoded = true; break; }
+    }
+    if (decoded) { append(out, cp); i = end; } else out += '&';
+  }
+  return out;
 }
 
 // Writes one scalar value as UTF-8; callers replace disallowed values first.

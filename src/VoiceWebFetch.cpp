@@ -130,37 +130,6 @@ void AppendCodepoint(std::string& out, unsigned cp) {
   if (cp == 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || (cp < 32 && !Space(cp)) || cp == 127) cp = 0xfffd;
   WebText::AppendUtf8(out, cp);
 }
-std::string Entities(std::string_view s) {
-  std::string out;
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (s[i] != '&') { out += s[i]; continue; }
-    size_t end = i + 1;
-    while (end < s.size() && end - i <= 32 && s[end] != ';') ++end;
-    if (end == s.size() || end - i > 32) { out += '&'; continue; }
-    auto entity = s.substr(i + 1, end - i - 1);
-    unsigned cp = 0;
-    bool decoded = false;
-    if (!entity.empty() && entity.front() == '#') {
-      size_t pos = 1;
-      const unsigned base = pos < entity.size() && (entity[pos] == 'x' || entity[pos] == 'X') ? (++pos, 16) : 10;
-      decoded = pos < entity.size();
-      for (; decoded && pos < entity.size(); ++pos) {
-        const int digit = WebText::Hex(entity[pos]);
-        if (digit < 0 || static_cast<unsigned>(digit) >= base || cp > (0x10ffffu - digit) / base) decoded = false;
-        else cp = cp * base + digit;
-      }
-    } else {
-      static const std::pair<std::string_view, unsigned> named[] = {
-        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 160},
-        {"ndash", 0x2013}, {"mdash", 0x2014}, {"hellip", 0x2026}, {"lsquo", 0x2018}, {"rsquo", 0x2019},
-        {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"copy", 169}, {"reg", 174}
-      };
-      for (const auto& entry : named) if (entity == entry.first) { cp = entry.second; decoded = true; break; }
-    }
-    if (decoded) { AppendCodepoint(out, cp); i = end; } else out += '&';
-  }
-  return out;
-}
 std::string Normalize(std::string_view s) {
   std::string out;
   bool pending = false;
@@ -219,7 +188,7 @@ bool HtmlText(const std::string& html, std::string& title, std::string& text) {
     if (html[pos] != '<') {
       auto end = html.find('<', pos);
       if (end == std::string::npos) end = html.size();
-      if (hidden.empty() && widget.empty()) text += Entities(std::string_view(html).substr(pos, end - pos));
+      if (hidden.empty() && widget.empty()) text += WebText::DecodeEntities(std::string_view(html).substr(pos, end - pos), AppendCodepoint);
       pos = end; continue;
     }
     if (++tags > 100000) return false;
@@ -256,7 +225,7 @@ bool HtmlText(const std::string& html, std::string& title, std::string& text) {
         rawEnd = after;
       } while (true);
       if (name == "title" && title.empty() && widget.empty() && (hidden.empty() || (hidden.size() == 1 && hidden[0] == "head")))
-        title = Entities(std::string_view(html).substr(pos, rawEnd - pos));
+        title = WebText::DecodeEntities(std::string_view(html).substr(pos, rawEnd - pos), AppendCodepoint);
       pos = rawEnd; continue;
     }
     // Widget-only pages have no readable content. An incidental widget must
