@@ -346,17 +346,22 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   target_compile_definitions(${APP_NAME} PRIVATE JPET_DEBUG)
 endif()
 
+function(jpet_configure_assert_test target)
+  target_include_directories(${target} PRIVATE src)
+  # These tests use assert(); keep their checks active in Release CI builds.
+  target_compile_options(${target} PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>"
+    "$<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>"
+    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>")
+endfunction()
+
 option(JPET_BUILD_MODEL_TESTS "Build Windows model resource loading tests" OFF)
 if(JPET_BUILD_MODEL_TESTS AND WIN32)
   enable_testing()
   add_executable(model_settings_test tests/model_settings_test.cpp src/LAppPal.cpp
     src/LAppAllocator.cpp src/LAppDefine.cpp)
   set_target_properties(model_settings_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
-  target_include_directories(model_settings_test PRIVATE src)
-  target_compile_options(model_settings_test PRIVATE
-    "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>"
-    "$<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>"
-    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>")
+  jpet_configure_assert_test(model_settings_test)
   target_compile_definitions(model_settings_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_link_libraries(model_settings_test PRIVATE Framework glfw GLEW::GLEW
     OpenGL::GL Comdlg32 Shell32 Ole32)
@@ -504,11 +509,7 @@ option(JPET_BUILD_LOGIN_TESTS "Build Bilibili QR login tests" OFF)
 if(JPET_BUILD_LOGIN_TESTS)
   enable_testing()
   add_executable(bilibili_login_test tests/bilibili_login_test.cpp)
-  target_include_directories(bilibili_login_test PRIVATE src)
-  target_compile_options(bilibili_login_test PRIVATE
-    "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>"
-    "$<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>"
-    "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>")
+  jpet_configure_assert_test(bilibili_login_test)
   add_test(NAME bilibili_login COMMAND bilibili_login_test)
 endif()
 
@@ -531,12 +532,7 @@ if(JPET_BUILD_GAME_TESTS)
   endif()
   foreach(test_target game_test achievements_test game_data_test)
     set_target_properties(${test_target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
-    target_include_directories(${test_target} PRIVATE src)
-    # These tests use assert(); keep their checks active in Release CI builds.
-    target_compile_options(${test_target} PRIVATE
-      "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>"
-      "$<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>"
-      "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>")
+    jpet_configure_assert_test(${test_target})
     target_link_libraries(${test_target} PRIVATE nlohmann_json::nlohmann_json)
   endforeach()
   add_test(NAME game COMMAND game_test)
