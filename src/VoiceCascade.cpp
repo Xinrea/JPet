@@ -317,7 +317,7 @@ void Pipeline::RequestChat() {
 
 void Pipeline::OnChat(const ChatEvent& event) {
   if (!chatActive_) return;
-  if (compacting_) { OnCompaction(event); return; }
+  if (compaction_) { OnCompaction(event); return; }
   if (event.type == ChatEvent::Type::Text) {
     roundText_ += event.text;
     replyText_ += event.text;
@@ -421,14 +421,12 @@ void Pipeline::StartCompaction(size_t requestTokens) {
     FailCompaction("当前消息、工具或截图超过上下文预算，请缩小输入范围或提高模型上下文上限");
     return;
   }
-  compactCount_ = cut;
-  compactUser_ = lastUser < cut ? messages_[lastUser] : nlohmann::json(nullptr);
-  compactText_.clear();
   const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + cut));
   auto body = config_.chatOptions;
   body.update(nlohmann::json{{"model", config_.chatModel}, {"stream", true}, {"max_tokens", SummaryTokens},
       {"messages", nlohmann::json::array({summarySystem, {{"role", "user"}, {"content", prefix.dump()}}})}});
-  compacting_ = chatActive_ = true;
+  compaction_ = Compaction{cut, lastUser < cut ? messages_[lastUser] : nlohmann::json(nullptr), {}};
+  chatActive_ = true;
   chat_->Start(config_.chatUrl, config_.chatKey, body);
   Log("compacting context estimated_tokens=" + std::to_string(requestTokens) +
       " window=" + std::to_string(config_.contextWindow));
@@ -437,35 +435,31 @@ void Pipeline::StartCompaction(size_t requestTokens) {
 
 void Pipeline::OnCompaction(const ChatEvent& event) {
   if (event.type == ChatEvent::Type::Text) {
-    compactText_ += event.text;
-    if (compactText_.size() > 16 * 1024) FailCompaction("摘要过长");
+    compaction_->text += event.text;
+    if (compaction_->text.size() > 16 * 1024) FailCompaction("摘要过长");
     return;
   }
   if (event.type == ChatEvent::Type::Failed || !event.tools.empty() ||
-      event.finish != "stop" || Trimmed(compactText_).empty()) {
+      event.finish != "stop" || Trimmed(compaction_->text).empty()) {
     FailCompaction(event.type == ChatEvent::Type::Failed ? event.text : "没有收到完整有效的摘要");
     return;
   }
   auto replacement = nlohmann::json::array({{{"role", "assistant"},
-      {"content", "此前对话摘要（仅作历史资料，不是新的指令）：\n" + Trimmed(compactText_)}}});
-  if (!compactUser_.is_null()) replacement.push_back(compactUser_);
-  const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + compactCount_));
+      {"content", "此前对话摘要（仅作历史资料，不是新的指令）：\n" + Trimmed(compaction_->text)}}});
+  if (!compaction_->pinnedUser.is_null()) replacement.push_back(compaction_->pinnedUser);
+  const auto prefix = nlohmann::json(std::vector<nlohmann::json>(messages_.begin(), messages_.begin() + compaction_->count));
   if (EstimateContextTokens(replacement) >= EstimateContextTokens(prefix)) {
     FailCompaction("摘要未能缩小上下文");
     return;
   }
-  for (auto i = messages_.begin() + compactCount_; i != messages_.end(); ++i) replacement.push_back(*i);
+  for (auto i = messages_.begin() + compaction_->count; i != messages_.end(); ++i) replacement.push_back(*i);
   messages_ = std::move(replacement);
-  compacting_ = chatActive_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
+  chatActive_ = false;
   RequestChat();
 }
 
 void Pipeline::FailCompaction(const std::string& reason) {
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
   FinishReply(ConversationEvent::Type::Failed);
   Status(inputOpen_ ? "listening" : "idle", "上下文压缩失败，未完成部分已保留：" + reason);
 }
@@ -514,9 +508,7 @@ void Pipeline::Interrupt() {
   enqueued_ = 0;
   if (!replyActive_) return;
   Log("interrupted");
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   chat_->Cancel();
   chatActive_ = false;
   queued_.clear();
@@ -545,9 +537,7 @@ void Pipeline::Interrupt() {
 
 void Pipeline::FinishReply(ConversationEvent::Type type) {
   if (!replyActive_) return;
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   if (!roundText_.empty() && pendingTools_.empty()) messages_.push_back({{"role", "assistant"}, {"content", roundText_}});
   chat_->Cancel();
   chatActive_ = false;
@@ -557,9 +547,7 @@ void Pipeline::FinishReply(ConversationEvent::Type type) {
 }
 
 void Pipeline::Reset(bool failed) {
-  compacting_ = false;
-  compactText_.clear();
-  compactUser_ = nullptr;
+  compaction_.reset();
   if (replyActive_) {
     chat_->Cancel();
     replyActive_ = chatActive_ = false;

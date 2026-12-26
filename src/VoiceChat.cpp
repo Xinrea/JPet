@@ -68,8 +68,8 @@ VoiceChat::VoiceChat() : platform_(Voice::MakePlatform()),
 void VoiceChat::PlayReply(const std::string& pcm) { platform_->Play(pcm, ReplyVolume()); }
 
 void VoiceChat::SubmitTools(const std::vector<Voice::ToolCall>& calls) {
+  const auto& definitions = Voice::ToolDefinitions();
   for (const auto& call : calls) {
-    const auto definitions = Voice::ToolDefinitions();
     const bool known = std::any_of(definitions.begin(), definitions.end(), [&](const auto& definition) {
       return definition.at("function").at("name") == call.name;
     });
@@ -267,8 +267,11 @@ void VoiceChat::SetState(const std::string& state, const std::string& message) {
 nlohmann::json VoiceChat::Status() {
   const auto settings = DataManager::GetInstance()->GetVoiceSettings();
   const auto speechModel = SpeechModelStatus();
-  std::lock_guard<std::mutex> lock(statusMutex_);
-  auto status = status_;
+  nlohmann::json status;
+  {
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    status = status_;
+  }
   status["model"] = settings.at("chat_model");
   status["speech_model"] = speechModel;
   status["shortcut"] = settings.at("shortcut_name");
@@ -530,28 +533,32 @@ void VoiceChat::Tick(GLFWwindow* window) {
     Close();
     SetState("idle");
   }
+  UpdateStatusAndIndicator(now, shortcut, holdMode);
+}
+
+void VoiceChat::UpdateStatusAndIndicator(Clock::time_point now, const Voice::Shortcut& shortcut, bool holdMode) {
   busy_ = (pipeline_ && pipeline_->Busy()) || platform_->IsPlaying();
-  {
-    std::lock_guard<std::mutex> lock(statusMutex_);
-    status_["replying"] = pipeline_ && pipeline_->Replying();
-    status_["microphone_on"] = Recording();
-    status_["shortcut_readable"] = shortcutReadable_;
-  }
-  const auto state = Status().value("state", std::string{});
-  if (state == "speaking" && !(pipeline_ && pipeline_->WaitingForReply()) && !platform_->IsPlaying())
-    SetState(Recording() ? "listening" : "idle");
+  const bool replying = pipeline_ && pipeline_->Replying();
+  const bool recording = Recording();
+  bool speaking;
   std::string reply;
   {
     std::lock_guard<std::mutex> lock(statusMutex_);
+    status_["replying"] = replying;
+    status_["microphone_on"] = recording;
+    status_["shortcut_readable"] = shortcutReadable_;
+    speaking = status_.at("state") == "speaking";
     reply = status_.value("reply", std::string{});
   }
+  if (speaking && !(pipeline_ && pipeline_->WaitingForReply()) && !platform_->IsPlaying())
+    SetState(recording ? "listening" : "idle");
   // Keep the microphone visible for the entire capture, including silent gaps,
   // and leave the completed reply readable for a few seconds afterwards.
-  const bool show = Recording() || busy_ ||
+  const bool show = recording || busy_ ||
       now - stateChangedAt_ < std::chrono::seconds(indicatorError_ || !reply.empty() ? 6 : 2);
   platform_->ShowIndicator(window_, {
       show ? Voice::Indicator::BodyText(reply, indicator_, indicatorNotice_) : "",
-      Voice::Indicator::ShortcutHint(shortcut.Name(), holdMode), indicatorError_, Recording()});
+      Voice::Indicator::ShortcutHint(shortcut.Name(), holdMode), indicatorError_, recording});
 }
 
 void VoiceChat::Stop() {

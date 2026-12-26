@@ -58,6 +58,7 @@ class VoiceChat {
   void Close(bool failed = false);
   void Fail(const std::string& error);
   void SetState(const std::string& state, const std::string& message = "");
+  void UpdateStatusAndIndicator(Clock::time_point now, const Voice::Shortcut& shortcut, bool holdMode);
   bool Recording() const { return pipeline_ && pipeline_->Recording(); }
   bool StartPipeline(Voice::CascadeConfig config, nlohmann::json tools, bool voice);
   void PlayReply(const std::string& pcm);

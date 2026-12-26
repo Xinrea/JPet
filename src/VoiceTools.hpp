@@ -9,7 +9,7 @@
 #include <thread>
 
 namespace Voice {
-nlohmann::json ToolDefinitions();
+const nlohmann::json& ToolDefinitions();
 std::string ToolLabel(const std::string& name);
 
 // Credentials and platform APIs live exclusively in the runtime adapters.
