@@ -358,7 +358,7 @@ void Pipeline::OnChat(const ChatEvent& event) {
   for (const auto& call : accepted) {
     pendingTools_.insert(call.id);
     Record(ConversationEvent::Type::ToolStarted, call.name, call.id,
-        call.arguments.size() <= 16384 ? nlohmann::json::parse(call.arguments, nullptr, false) : nlohmann::json(nullptr));
+        call.arguments.size() <= MaxToolCallArgumentBytes ? nlohmann::json::parse(call.arguments, nullptr, false) : nlohmann::json(nullptr));
   }
   Status("tool", "正在执行工具…");
   if (callbacks_.tools) callbacks_.tools(accepted);

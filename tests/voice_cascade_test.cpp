@@ -277,6 +277,18 @@ void Conversation() {
         round.back()["tool_call_id"] == "call_9", "the follow-up request includes the call and its result");
 }
 
+void ToolArgumentHistory() {
+  Fixture f(false, false, false);
+  f.pipeline->SubmitText("我有多少经验");
+  std::string args = "{}";
+  args.resize(Voice::MaxToolCallArgumentBytes, ' ');
+  const auto first = f.history.size();
+  f.Stream({}, {{"at", "get_game_profile", args}, {"over", "get_game_profile", args + ' '}});
+  Check(f.history.size() == first + 2 && f.history[first].type == Voice::ConversationEvent::Type::ToolStarted &&
+        f.history[first].data == json::object() && f.history.back().type == Voice::ConversationEvent::Type::ToolStarted &&
+        f.history.back().data.is_null(), "tool history parses arguments through 16 KiB and records null above it");
+}
+
 void SynthesisFailure() {
   Fixture f;
   f.pipeline->BeginInput(false);
@@ -600,6 +612,7 @@ int main() {
     Parser();
     Providers();
     Conversation();
+    ToolArgumentHistory();
     SynthesisFailure();
     TypedMessages();
     SpokenTypedMessages();

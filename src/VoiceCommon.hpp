@@ -7,6 +7,7 @@
 // Types and helpers shared by the voice conversation, its tools and settings.
 namespace Voice {
 constexpr size_t InputBytesPerSecond = 16000 * 2;  // 16 kHz mono s16le microphone audio.
+constexpr size_t MaxToolCallArgumentBytes = 16 * 1024;
 
 // A tool result field holding a base64 JPEG for the chat model to look at. The
 // pipeline moves it out of the result into an image message for the current

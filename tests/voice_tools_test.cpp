@@ -281,6 +281,13 @@ int main() {
     };
     for (const auto& [tool, section] : queriesByTool)
       Check(run(tool, json::object())["ok"] == true && last["section"] == section, "query dispatch selects only its own content");
+    auto padded = Call("get_game_profile", json::object());
+    padded.arguments.resize(16 * 1024, ' ');
+    Check(Voice::ExecuteTool(padded, dependencies)["ok"] == true, "16 KiB of tool arguments is accepted");
+    const int beforeOversize = queries;
+    padded.arguments += ' ';
+    Check(Voice::ExecuteTool(padded, dependencies) == json{{"ok", false}, {"error", "工具参数过长"}} && queries == beforeOversize,
+          "one extra byte rejects valid JSON before dispatch");
     for (const auto* tool : {"get_task_catalog", "get_task_history", "get_game_achievements"}) {
       Check(run(tool, {{"offset", 5}, {"limit", 10}})["ok"] == true && last["offset"] == 5 && last["limit"] == 10, "pagination passed to adapter");
       Check(run(tool, {{"limit", 11}})["ok"] == false && run(tool, {{"offset", -1}})["ok"] == false, "pagination bounds checked before read");
