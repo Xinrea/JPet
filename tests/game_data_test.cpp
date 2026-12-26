@@ -62,5 +62,43 @@ int main() {
     int value;
     assert(reopened.Initialized() && reopened.Get("exp", value) && value == 600);
   }
+  // Scalar round-trips and malformed stored values keep the output unchanged.
+  {
+    GameData store((root / "absent.dat").wstring());
+    int32_t i = 0;
+    bool b = false;
+    float f = 0.0f;
+    std::string s;
+    store.Update("neg", -42);
+    store.Update("yes", true);
+    store.Update("no", false);
+    store.Update("pi", 3.5f);
+    store.Update("empty", std::string());
+    store.UpdateBatch({{"batch", 7}}, {{"text", "v"}});
+    assert(store.Get("neg", i) && i == -42);
+    assert(store.Get("yes", b) && b);
+    assert(store.Get("no", b) && !b);
+    assert(store.Get("pi", f) && f == 3.5f);
+    assert(store.Get("empty", s) && s.empty());
+    assert(store.Get("batch", i) && i == 7);
+    assert(store.Get("text", s) && s == "v");
+
+    // Wrong byte length for a scalar is rejected without touching the output.
+    store.Update("int-bad", std::string(3, '\0'));
+    store.Update("int-long", std::string(5, '\0'));
+    store.Update("float-bad", std::string(1, '\0'));
+    store.Update("bool-bad", std::string(1, '\2'));
+    store.Update("bool-long", std::string(2, '\0'));
+    i = 11;
+    assert(!store.Get("int-bad", i) && i == 11);
+    assert(!store.Get("int-long", i) && i == 11);
+    assert(!store.Get("empty", i) && i == 11);
+    f = 1.25f;
+    assert(!store.Get("float-bad", f) && f == 1.25f);
+    b = true;
+    assert(!store.Get("bool-bad", b) && b);
+    assert(!store.Get("bool-long", b) && b);
+    assert(!store.Get("neg", b) && b);
+  }
   fs::remove_all(root);
 }

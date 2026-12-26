@@ -118,10 +118,6 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
     return;
   }
 
-  httplib::SSLClient dynamic_cli("api.bilibili.com", 443);
-  dynamic_cli.set_connection_timeout(std::chrono::seconds(1));
-  dynamic_cli.set_read_timeout(std::chrono::seconds(5));
-  dynamic_cli.set_write_timeout(std::chrono::seconds(5));
   const auto headers =
       BilibiliDynamic::BuildHeaders(
           cookies, _userAgent, target.uid,
@@ -147,24 +143,9 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
                       target.uid.c_str(), e.what());
     return;
   }
-  int response_status = 0;
-  std::string response_body;
-  auto response = dynamic_cli.Get(request_path.c_str(), headers);
-  if (response) {
-    response_status = response->status;
-    response_body = response->body;
-  } else {
-    const auto fallback = cpr::Get(
-        cpr::Url{"https://api.bilibili.com" + request_path},
-        cpr::Header{{"Cookie", headers.find("Cookie")->second},
-                    {"User-Agent", headers.find("User-Agent")->second},
-                    {"Referer", headers.find("Referer")->second},
-                    {"Accept", "application/json, text/plain, */*"}},
-        cpr::Timeout{5000});
-    response_status = static_cast<int>(fallback.status_code);
-    response_body = fallback.text;
-  }
-  if (response_status == 0) {
+  const auto response =
+      BilibiliDynamic::FetchDynamicFeed(request_path, headers);
+  if (response.status == 0) {
     dynamic_next_check_at = now + 120;
     LAppPal::PrintLog("[UserStateWatcher][%s]Fetch dynamic failed",
                       target.uid.c_str());
@@ -175,7 +156,7 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
     dynamic_retry_at = now + 120;
     dynamic_next_check_at = dynamic_retry_at;
   };
-  if (response_status == 412) {
+  if (response.status == 412) {
     BilibiliDynamic::MarkRateLimited(now);
     schedule_retry();
     LAppPal::PrintLog(
@@ -183,15 +164,15 @@ void UserStateWatcher::checkDynamic(queue<StateMessage>& messageQueue,
         target.uid.c_str());
     return;
   }
-  if (response_status != 200) {
+  if (response.status != 200) {
     dynamic_retry_at = now + 120;
     LAppPal::PrintLog("[UserStateWatcher][%s]Fetch dynamic failed HTTP %d",
-                      target.uid.c_str(), response_status);
+                      target.uid.c_str(), response.status);
     return;
   }
 
   try {
-    const auto json = nlohmann::json::parse(response_body);
+    const auto json = nlohmann::json::parse(response.body);
     const int code = BilibiliDynamic::BusinessCode(json);
     if (code == 412 || code == -412) {
       BilibiliDynamic::MarkRateLimited(now);

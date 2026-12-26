@@ -1,5 +1,6 @@
 #include "VoiceSynthesis.hpp"
 #include "VoiceCommon.hpp"
+#include "VoiceDynamicLibrary.hpp"
 #include "VoiceOnnx.hpp"
 #include "VoiceText.hpp"
 
@@ -19,13 +20,6 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
-#include <type_traits>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
 
 namespace Voice {
 namespace {
@@ -83,27 +77,13 @@ const Qwen& LoadQwen() {
       return;
     }
 #endif
-    const auto path = QwenTtsLibrary();
-#ifdef _WIN32
-    const int length = MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), nullptr, 0);
-    std::wstring wide(length, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), wide.data(), length);
     // GGML's backend modules sit next to the library and JPet.exe.
-    HMODULE library = LoadLibraryExW(wide.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    const auto symbol = [&](const char* name) { return library ? reinterpret_cast<void*>(GetProcAddress(library, name)) : nullptr; };
-#else
-    void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    const auto symbol = [&](const char* name) { return library ? dlsym(library, name) : nullptr; };
-#endif
-    const auto bind = [&](auto& function, const char* name) {
-      function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(symbol(name));
-      return function != nullptr;
-    };
-    if (!bind(qwen.initDefaults, "qt_init_default_params") || !bind(qwen.init, "qt_init") ||
-        !bind(qwen.free, "qt_free") || !bind(qwen.ttsDefaults, "qt_tts_default_params") ||
-        !bind(qwen.synthesize, "qt_synthesize") || !bind(qwen.audioFree, "qt_audio_free") ||
-        !bind(qwen.extract, "qt_extract_voice_ref") || !bind(qwen.referenceFree, "qt_voice_ref_free") ||
-        !bind(qwen.lastError, "qt_last_error") || !bind(qwen.logSet, "qt_log_set")) {
+    const Detail::DynamicLibrary library(QwenTtsLibrary());
+    if (!library.Bind(qwen.initDefaults, "qt_init_default_params") || !library.Bind(qwen.init, "qt_init") ||
+        !library.Bind(qwen.free, "qt_free") || !library.Bind(qwen.ttsDefaults, "qt_tts_default_params") ||
+        !library.Bind(qwen.synthesize, "qt_synthesize") || !library.Bind(qwen.audioFree, "qt_audio_free") ||
+        !library.Bind(qwen.extract, "qt_extract_voice_ref") || !library.Bind(qwen.referenceFree, "qt_voice_ref_free") ||
+        !library.Bind(qwen.lastError, "qt_last_error") || !library.Bind(qwen.logSet, "qt_log_set")) {
       qwen.init = nullptr;
       qwen.error = "无法加载本机语音合成组件 qwentts，请重新安装 JPet";
       return;

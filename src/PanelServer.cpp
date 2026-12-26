@@ -90,6 +90,143 @@ nlohmann::json VoiceSettingsWithDevices() {
   return settings;
 }
 
+// Guard shared by the voice routes: only the local panel page may call them and
+// responses are never cached. expectJson requires a JSON body within limit bytes;
+// operations that ignore the request body pass false.
+bool LocalRequest(const httplib::Request& req, httplib::Response& res, int port,
+                  bool expectJson, size_t limit = 2048) {
+  const auto authority = "127.0.0.1:" + std::to_string(port);
+  const auto localhost = "localhost:" + std::to_string(port);
+  const auto host = req.get_header_value("Host");
+  const auto origin = req.get_header_value("Origin");
+  if ((host != authority && host != localhost) ||
+      (!origin.empty() && origin != "http://" + authority && origin != "http://" + localhost) ||
+      (expectJson && (req.get_header_value("Content-Type").find("application/json") != 0 ||
+                      req.body.size() > limit))) {
+    res.status = 403;
+    res.set_content(R"({"error":"请求来源无效"})", "application/json");
+    return false;
+  }
+  res.set_header("Cache-Control", "no-store");
+  return true;
+}
+
+void JsonError(httplib::Response& res, int status, const std::string& error) {
+  res.status = status;
+  res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
+}
+
+// Voice settings and chat endpoints share the local-request guard and no-store responses.
+void RegisterVoiceRoutes(httplib::Server& server, int port) {
+  server.Get("/api/config/voice", [](const httplib::Request&, httplib::Response& res) {
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(VoiceSettingsWithDevices().dump(), "application/json");
+  });
+  server.Post("/api/config/voice", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true, 4096)) return;
+    try {
+      const auto payload = nlohmann::json::parse(req.body);
+      std::string error;
+      if (!DataManager::GetInstance()->UpdateVoiceSettings(payload, error)) {
+        JsonError(res, 400, error);
+        return;
+      }
+      VoiceChat::GetInstance()->ConfigurationChanged();
+      if (!DataManager::GetInstance()->Save()) {
+        res.status = 500;
+        res.set_content(nlohmann::json{{"error", "设置已应用，但无法保存到磁盘，重启后可能丢失。"},
+                                       {"applied", VoiceSettingsWithDevices()}}.dump(), "application/json");
+        return;
+      }
+      res.set_content(VoiceSettingsWithDevices().dump(), "application/json");
+    } catch (const nlohmann::json::exception&) {
+      JsonError(res, 400, "语音设置格式不正确");
+    }
+  });
+  server.Get("/api/voice", [](const httplib::Request&, httplib::Response& res) {
+    res.set_header("Cache-Control", "no-store");
+    auto status = VoiceChat::GetInstance()->Status();
+#ifdef __APPLE__
+    status["microphone_permission"] = Voice::MicrophonePermission();
+#endif
+    res.set_content(status.dump(), "application/json");
+  });
+#ifdef __APPLE__
+  server.Post("/api/voice/microphone-permission", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true)) return;
+    Voice::RequestMicrophonePermission();
+    res.set_content("{}", "application/json");
+  });
+#endif
+  // The panel records a new voice shortcut: {active: bool}.
+  server.Post("/api/voice/shortcut-recording", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true)) return;
+    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
+    if (!payload.is_object() || !payload.contains("active") || !payload["active"].is_boolean()) {
+      JsonError(res, 400, "录制状态格式不正确");
+      return;
+    }
+    VoiceChat::GetInstance()->SuspendShortcut(payload["active"].get<bool>());
+    res.set_content("{}", "application/json");
+  });
+  // POST because the request may carry an API key that is not saved yet.
+  server.Post("/api/voice/chat-models", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true, 4096)) return;
+    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
+    std::string error;
+    const auto models = payload.is_object() ? VoiceChat::GetInstance()->ChatModels(payload, error) : nlohmann::json();
+    if (!models.is_object()) {
+      JsonError(res, 400, error.empty() ? "请求格式不正确" : error);
+      return;
+    }
+    res.set_content(models.dump(), "application/json");
+  });
+  server.Post("/api/voice/speech-model", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true)) return;
+    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
+    std::string error;
+    if (!payload.is_object() || !payload.contains("action") || !payload["action"].is_string() ||
+        !VoiceChat::GetInstance()->SpeechModelAction(payload["action"].get<std::string>(), error)) {
+      JsonError(res, 400, error.empty() ? "模型操作格式不正确" : error);
+      return;
+    }
+    res.set_content(VoiceChat::GetInstance()->SpeechModelStatus().dump(), "application/json");
+  });
+  server.Post("/api/voice/chat", [port](const httplib::Request& req, httplib::Response& res) {
+    if (!LocalRequest(req, res, port, true, 8192)) return;
+    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
+    std::string error = "消息格式不正确";
+    // `speak` (optional, default false) asks for the reply to be read aloud too.
+    const bool speak = payload.is_object() && payload.contains("speak") && payload["speak"].is_boolean() &&
+        payload["speak"].get<bool>();
+    if (!payload.is_object() || !payload.contains("text") || !payload["text"].is_string() ||
+        !VoiceChat::GetInstance()->SendText(payload["text"].get<std::string>(), speak, error)) {
+      JsonError(res, 400, error);
+      return;
+    }
+    res.set_content(R"({"success":true})", "application/json");
+  });
+  server.Post("/api/voice/chat/stop", [port](const httplib::Request& req, httplib::Response& res) {
+    // The request body is ignored.
+    if (!LocalRequest(req, res, port, false)) return;
+    VoiceChat::GetInstance()->StopReply();
+    res.set_content(R"({"success":true})", "application/json");
+  });
+  server.Get("/api/voice/history", [](const httplib::Request&, httplib::Response& res) {
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(VoiceChat::GetInstance()->History().dump(), "application/json");
+  });
+  server.Delete("/api/voice/history", [port](const httplib::Request& req, httplib::Response& res) {
+    // The request body is ignored.
+    if (!LocalRequest(req, res, port, false)) return;
+    if (!VoiceChat::GetInstance()->ClearHistory()) {
+      JsonError(res, 500, "对话记录已清空，但暂时无法保存，重启后可能恢复。");
+      return;
+    }
+    res.set_content(R"({"success":true})", "application/json");
+  });
+}
+
 }  // namespace
 
 void PanelServer::Start() {
@@ -158,15 +295,6 @@ void PanelServer::doServe() {
       if (*testPort && !*end && parsed > 0 && parsed <= 65535) port = static_cast<int>(parsed);
     }
   }
-  const auto localRequest = [port](const httplib::Request& req, httplib::Response& res, bool post, size_t limit = 2048) {
-    const auto authority = "127.0.0.1:" + std::to_string(port), localhost = "localhost:" + std::to_string(port);
-    const auto host = req.get_header_value("Host"), origin = req.get_header_value("Origin");
-    if ((host != authority && host != localhost) || (!origin.empty() && origin != "http://" + authority && origin != "http://" + localhost) ||
-        (post && (req.get_header_value("Content-Type").find("application/json") != 0 || req.body.size() > limit))) {
-      res.status = 403; res.set_content(R"({"error":"请求来源无效"})", "application/json"); return false;
-    }
-    res.set_header("Cache-Control", "no-store"); return true;
-  };
   server->set_base_dir("resources/panel/dist");
   server->Post("/api/log", [](const httplib::Request &req,
                               httplib::Response &res) {
@@ -327,124 +455,7 @@ void PanelServer::doServe() {
                 const nlohmann::json json = DataManager::GetInstance()->GetAudio();
                 res.set_content(json.dump(), "application/json");
               });
-  server->Get("/api/config/voice", [](const httplib::Request&, httplib::Response& res) {
-    res.set_header("Cache-Control", "no-store");
-    res.set_content(VoiceSettingsWithDevices().dump(), "application/json");
-  });
-  server->Post("/api/config/voice", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true, 4096)) return;
-    res.set_header("Cache-Control", "no-store");
-    if (req.body.size() > 4096 || req.get_header_value("Content-Type").find("application/json") != 0) {
-      res.status = 400;
-      res.set_content(R"({"error":"语音设置格式不正确"})", "application/json");
-      return;
-    }
-    try {
-      const auto payload = nlohmann::json::parse(req.body);
-      std::string error;
-      if (!DataManager::GetInstance()->UpdateVoiceSettings(payload, error)) {
-        res.status = 400;
-        res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
-        return;
-      }
-      VoiceChat::GetInstance()->ConfigurationChanged();
-      if (!DataManager::GetInstance()->Save()) {
-        res.status = 500;
-        res.set_content(nlohmann::json{{"error", "设置已应用，但无法保存到磁盘，重启后可能丢失。"},
-                                       {"applied", VoiceSettingsWithDevices()}}.dump(), "application/json");
-        return;
-      }
-      res.set_content(VoiceSettingsWithDevices().dump(), "application/json");
-    } catch (const nlohmann::json::exception&) {
-      res.status = 400;
-      res.set_content(R"({"error":"语音设置格式不正确"})", "application/json");
-    }
-  });
-  server->Get("/api/voice", [](const httplib::Request&, httplib::Response& res) {
-    res.set_header("Cache-Control", "no-store");
-    auto status = VoiceChat::GetInstance()->Status();
-#ifdef __APPLE__
-    status["microphone_permission"] = Voice::MicrophonePermission();
-#endif
-    res.set_content(status.dump(), "application/json");
-  });
-#ifdef __APPLE__
-  server->Post("/api/voice/microphone-permission", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true)) return;
-    Voice::RequestMicrophonePermission();
-    res.set_content("{}", "application/json");
-  });
-#endif
-  // The panel records a new voice shortcut: {active: bool}.
-  server->Post("/api/voice/shortcut-recording", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true)) return;
-    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
-    if (!payload.is_object() || !payload.contains("active") || !payload["active"].is_boolean()) {
-      res.status = 400;
-      res.set_content(R"({"error":"录制状态格式不正确"})", "application/json");
-      return;
-    }
-    VoiceChat::GetInstance()->SuspendShortcut(payload["active"].get<bool>());
-    res.set_content("{}", "application/json");
-  });
-  // POST because the request may carry an API key that is not saved yet.
-  server->Post("/api/voice/chat-models", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true, 4096)) return;
-    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
-    std::string error;
-    const auto models = payload.is_object() ? VoiceChat::GetInstance()->ChatModels(payload, error) : nlohmann::json();
-    if (!models.is_object()) {
-      res.status = 400;
-      res.set_content(nlohmann::json{{"error", error.empty() ? "请求格式不正确" : error}}.dump(), "application/json");
-      return;
-    }
-    res.set_content(models.dump(), "application/json");
-  });
-  server->Post("/api/voice/speech-model", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true)) return;
-    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
-    std::string error;
-    if (!payload.is_object() || !payload.contains("action") || !payload["action"].is_string() ||
-        !VoiceChat::GetInstance()->SpeechModelAction(payload["action"].get<std::string>(), error)) {
-      res.status = 400;
-      res.set_content(nlohmann::json{{"error", error.empty() ? "模型操作格式不正确" : error}}.dump(), "application/json");
-      return;
-    }
-    res.set_content(VoiceChat::GetInstance()->SpeechModelStatus().dump(), "application/json");
-  });
-  server->Post("/api/voice/chat", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, true, 8192)) return;
-    const auto payload = nlohmann::json::parse(req.body, nullptr, false);
-    std::string error = "消息格式不正确";
-    // `speak` (optional, default false) asks for the reply to be read aloud too.
-    const bool speak = payload.is_object() && payload.contains("speak") && payload["speak"].is_boolean() &&
-        payload["speak"].get<bool>();
-    if (!payload.is_object() || !payload.contains("text") || !payload["text"].is_string() ||
-        !VoiceChat::GetInstance()->SendText(payload["text"].get<std::string>(), speak, error)) {
-      res.status = 400;
-      res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
-      return;
-    }
-    res.set_content(R"({"success":true})", "application/json");
-  });
-  server->Post("/api/voice/chat/stop", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, false)) return;
-    VoiceChat::GetInstance()->StopReply();
-    res.set_content(R"({"success":true})", "application/json");
-  });
-  server->Get("/api/voice/history", [](const httplib::Request&, httplib::Response& res) {
-    res.set_header("Cache-Control", "no-store");
-    res.set_content(VoiceChat::GetInstance()->History().dump(), "application/json");
-  });
-  server->Delete("/api/voice/history", [localRequest](const httplib::Request& req, httplib::Response& res) {
-    if (!localRequest(req, res, false)) return;
-    if (!VoiceChat::GetInstance()->ClearHistory()) {
-      res.status = 500;
-      res.set_content(R"({"error":"对话记录已清空，但暂时无法保存，重启后可能恢复。"})", "application/json");
-      return;
-    }
-    res.set_content(R"({"success":true})", "application/json");
-  });
+  RegisterVoiceRoutes(*server, port);
   server->Post("/api/config/audio",
                [](const httplib::Request &req, httplib::Response &res) {
                  LAppPal::PrintLog("POST /api/config/audio");

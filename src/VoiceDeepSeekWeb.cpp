@@ -1,5 +1,6 @@
 #include "VoiceDeepSeekWeb.hpp"
 #include "VoiceToolArgs.hpp"
+#include "VoiceWebText.hpp"
 #include <cpr/cpr.h>
 #include <curl/curl.h>
 #include <algorithm>
@@ -12,54 +13,23 @@ using nlohmann::json;
 constexpr size_t MaxResponse = 2 * 1024 * 1024;
 constexpr size_t MaxOutput = 12000;
 
-// Count Unicode scalar values, rejecting overlong sequences and surrogates.
-bool Utf8(const std::string& text, size_t* length = nullptr) {
-  size_t count = 0;
-  for (size_t i = 0; i < text.size(); ++count) {
-    const auto c = static_cast<unsigned char>(text[i++]);
-    if (c < 0x80) continue;
-    unsigned remaining, cp, minimum;
-    if (c >= 0xc2 && c <= 0xdf) { remaining = 1; cp = c & 31; minimum = 0x80; }
-    else if (c >= 0xe0 && c <= 0xef) { remaining = 2; cp = c & 15; minimum = 0x800; }
-    else if (c >= 0xf0 && c <= 0xf4) { remaining = 3; cp = c & 7; minimum = 0x10000; }
-    else return false;
-    if (remaining > text.size() - i) return false;
-    while (remaining--) {
-      const auto next = static_cast<unsigned char>(text[i++]);
-      if ((next & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (next & 63);
-    }
-    if (cp < minimum || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
-  }
-  if (length) *length = count;
-  return true;
-}
 std::string Bounded(std::string text, size_t max) {
-  if (text.size() > max) {
-    while (max && (static_cast<unsigned char>(text[max]) & 0xc0) == 0x80) --max;
-    text.resize(max);
-  }
+  if (text.size() > max) text.resize(WebText::Utf8PrefixLength(text, max));
   return text;
 }
 bool ValidQuery(const std::string& query) {
   size_t count = 0;
-  return query.size() <= 512 && Utf8(query, &count) && count >= 1 && count <= 128 &&
+  return query.size() <= 512 && WebText::CodePointCount(query, count) && count >= 1 && count <= 128 &&
     !Trim(query).empty() && std::none_of(query.begin(), query.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
-int Hex(unsigned char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 bool ValidUrl(const std::string& value) {
-  if (value.empty() || value.size() > 2048 || !Utf8(value)) return false;
+  if (value.empty() || value.size() > 2048 || !WebText::ValidUtf8(value)) return false;
   for (size_t i = 0; i < value.size(); ++i) {
     const auto c = static_cast<unsigned char>(value[i]);
     if (c <= 32 || c == 127 || c == '\\') return false;
     if (c == '%') {
-      if (i + 2 >= value.size() || Hex(value[i + 1]) < 0 || Hex(value[i + 2]) < 0) return false;
-      const int decoded = Hex(value[i + 1]) * 16 + Hex(value[i + 2]);
+      if (i + 2 >= value.size() || WebText::Hex(value[i + 1]) < 0 || WebText::Hex(value[i + 2]) < 0) return false;
+      const int decoded = WebText::Hex(value[i + 1]) * 16 + WebText::Hex(value[i + 2]);
       if (decoded < 32 || decoded == 127) return false;
       i += 2;
     }

@@ -101,7 +101,18 @@ int main() {
     Error(Page(Entry("https://example.com")) + "<div class='no-results'>No results found</div>", "contradictory page fails closed");
     Error(std::string(2 * 1024 * 1024 + 1, 'x'), "HTML input bound");
     Error(Page(Entry("https://example.com", std::string("bad\xff", 4))), "invalid UTF-8 HTML");
+    for (const auto* bad : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe4\xb8", "\x80"})
+      Error(Page(Entry("https://example.com", std::string("bad") + bad)), "invalid UTF-8 HTML boundaries");
+    for (const auto* bad : {"\xc0\xaf", "\xe4\xb8"})
+      Check(Voice::ParseDuckDuckGoSearch(Page(Entry("https://example.com")), std::string("q") + bad, 5)["ok"] == false,
+            "invalid UTF-8 query boundaries");
     Check(Voice::ParseDuckDuckGoSearch(Page(Entry("https://example.com")), std::string(1025, 'q'), 5)["ok"] == false, "query bound");
+    // Title byte cap (256) falls inside a 3-byte character when preceded by "ab".
+    std::string title = "ab";
+    for (int i = 0; i < 100; ++i) title += "\xe4\xb8\xad";
+    result = Parse(Entry("https://example.com", title));
+    Check(result["ok"] == true && result["results"][0]["title"].get<std::string>().size() == 254 &&
+          json::parse(result["results"][0].dump()) == result["results"][0], "UTF-8 cap never splits a character");
 
     std::string entries;
     for (int i = 0; i < 8; ++i) entries += Entry("https://example.com/" + std::to_string(i));

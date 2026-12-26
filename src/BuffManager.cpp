@@ -59,36 +59,19 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
     return;
   }
 
-  httplib::SSLClient dynamic_cli("api.bilibili.com", 443);
-  dynamic_cli.set_connection_timeout(std::chrono::seconds(1));
-  dynamic_cli.set_read_timeout(std::chrono::seconds(5));
-  dynamic_cli.set_write_timeout(std::chrono::seconds(5));
   const auto schedule_retry = [&](int seconds) {
     dynamic_retry_at_ = now + seconds;
   };
 
-  const auto dynamic_headers =
-      BilibiliDynamic::BuildHeaders(
-          headers.find("cookie") == headers.end()
-              ? ""
-              : headers.find("cookie")->second,
-          headers.find("User-Agent") == headers.end()
-              ? ""
-              : headers.find("User-Agent")->second,
-          "61639371",
-          BilibiliDynamic::FetchBuvid3(
-              headers.find("User-Agent") == headers.end()
-                  ? ""
-                  : headers.find("User-Agent")->second));
+  const auto cookie = BilibiliDynamic::HeaderValue(headers, "cookie");
+  const auto user_agent = BilibiliDynamic::HeaderValue(headers, "User-Agent");
+  const auto dynamic_headers = BilibiliDynamic::BuildHeaders(
+      cookie, user_agent, "61639371",
+      BilibiliDynamic::FetchBuvid3(user_agent));
   try {
     if (!wbi_config_) {
-      wbi_config_ = BilibiliDynamic::FetchWbiConfig(
-          headers.find("cookie") == headers.end()
-              ? ""
-              : headers.find("cookie")->second,
-          headers.find("User-Agent") == headers.end()
-              ? ""
-              : headers.find("User-Agent")->second);
+      wbi_config_ =
+          BilibiliDynamic::FetchWbiConfig(cookie, user_agent);
     }
   } catch (const std::exception& e) {
     schedule_retry(120);
@@ -106,32 +89,17 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
                       "[BuffManager]Build dynamic request failed %s", e.what());
     return;
   }
-  int response_status = 0;
-  std::string response_body;
-  auto response = dynamic_cli.Get(request_path.c_str(), dynamic_headers);
-  if (response) {
-    response_status = response->status;
-    response_body = response->body;
-  } else {
-    const auto fallback = cpr::Get(
-        cpr::Url{"https://api.bilibili.com" + request_path},
-        cpr::Header{{"Cookie", dynamic_headers.find("Cookie")->second},
-                    {"User-Agent", dynamic_headers.find("User-Agent")->second},
-                    {"Referer", dynamic_headers.find("Referer")->second},
-                    {"Accept", "application/json, text/plain, */*"}},
-        cpr::Timeout{5000});
-    response_status = static_cast<int>(fallback.status_code);
-    response_body = fallback.text;
-  }
-  if (response_status == 0) {
+  const auto response =
+      BilibiliDynamic::FetchDynamicFeed(request_path, dynamic_headers);
+  if (response.status == 0) {
     schedule_retry(120);
     LAppPal::PrintLog(
         LogLevel::Warn,
         "[BuffManager]Fetch dynamic failed transport error=%s",
-        httplib::to_string(response.error()).c_str());
+        response.transport_error.c_str());
     return;
   }
-  if (response_status == 412) {
+  if (response.status == 412) {
     const auto cooldown = BilibiliDynamic::MarkRateLimited(now);
     schedule_retry(cooldown);
     LAppPal::PrintLog(
@@ -140,15 +108,15 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
         cooldown);
     return;
   }
-  if (response_status != 200) {
+  if (response.status != 200) {
     schedule_retry(120);
     LAppPal::PrintLog("[BuffManager]Fetch dynamic failed HTTP %d",
-                      response_status);
+                      response.status);
     return;
   }
 
   try {
-    const auto json = nlohmann::json::parse(response_body);
+    const auto json = nlohmann::json::parse(response.body);
     const int code = BilibiliDynamic::BusinessCode(json);
     if (code == 412 || code == -412) {
       const auto cooldown = BilibiliDynamic::MarkRateLimited(now);

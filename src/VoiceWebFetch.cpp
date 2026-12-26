@@ -1,4 +1,5 @@
 #include "VoiceWebFetch.hpp"
+#include "VoiceWebText.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -48,35 +49,17 @@ bool Token(std::string_view list, std::string_view token) {
   }
   return false;
 }
-int Hex(unsigned char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
 bool ValidText(std::string_view s) {
   for (size_t i = 0; i < s.size();) {
-    auto c = static_cast<unsigned char>(s[i++]);
-    if (c < 0x80) { if ((c < 32 && !Space(c)) || c == 127) return false; continue; }
-    unsigned count, cp, minimum;
-    if (c >= 0xc2 && c <= 0xdf) { count = 1; cp = c & 31; minimum = 0x80; }
-    else if (c >= 0xe0 && c <= 0xef) { count = 2; cp = c & 15; minimum = 0x800; }
-    else if (c >= 0xf0 && c <= 0xf4) { count = 3; cp = c & 7; minimum = 0x10000; }
-    else return false;
-    if (count > s.size() - i) return false;
-    while (count--) {
-      auto next = static_cast<unsigned char>(s[i++]);
-      if ((next & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (next & 63);
-    }
-    if (cp < minimum || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+    unsigned cp = 0;
+    if (!WebText::NextCodePoint(s, i, cp)) return false;
+    if (cp < 0x80 && ((cp < 32 && !Space(static_cast<unsigned char>(cp))) || cp == 127)) return false;
   }
   return true;
 }
 void Clip(std::string& s, size_t limit) {
   if (s.size() <= limit) return;
-  while (limit > 0 && (static_cast<unsigned char>(s[limit]) & 0xc0) == 0x80) --limit;
-  s.resize(limit);
+  s.resize(WebText::Utf8PrefixLength(s, limit));
 }
 nlohmann::json Error(const char* error) {
   // Do not echo rejected URLs, response headers, resolver or TLS diagnostics.
@@ -118,8 +101,8 @@ bool CleanUrlBytes(const std::string& s) {
     auto c = static_cast<unsigned char>(s[i]);
     if (c <= 32 || c == 127 || c == '\\') return false;
     if (c == '%') {
-      if (i + 2 >= s.size() || Hex(s[i + 1]) < 0 || Hex(s[i + 2]) < 0) return false;
-      const int decoded = Hex(s[i + 1]) * 16 + Hex(s[i + 2]);
+      if (i + 2 >= s.size() || WebText::Hex(s[i + 1]) < 0 || WebText::Hex(s[i + 2]) < 0) return false;
+      const int decoded = WebText::Hex(s[i + 1]) * 16 + WebText::Hex(s[i + 2]);
       if (decoded < 32 || decoded == 127 || decoded == '\\') return false;
       i += 2;
     }
@@ -145,16 +128,7 @@ bool ValidateUrl(const std::string& text, Url& url) {
 }
 void AppendCodepoint(std::string& out, unsigned cp) {
   if (cp == 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || (cp < 32 && !Space(cp)) || cp == 127) cp = 0xfffd;
-  if (cp < 0x80) out += static_cast<char>(cp);
-  else if (cp < 0x800) {
-    out += static_cast<char>(0xc0 | (cp >> 6)); out += static_cast<char>(0x80 | (cp & 63));
-  } else if (cp < 0x10000) {
-    out += static_cast<char>(0xe0 | (cp >> 12)); out += static_cast<char>(0x80 | ((cp >> 6) & 63));
-    out += static_cast<char>(0x80 | (cp & 63));
-  } else {
-    out += static_cast<char>(0xf0 | (cp >> 18)); out += static_cast<char>(0x80 | ((cp >> 12) & 63));
-    out += static_cast<char>(0x80 | ((cp >> 6) & 63)); out += static_cast<char>(0x80 | (cp & 63));
-  }
+  WebText::AppendUtf8(out, cp);
 }
 std::string Entities(std::string_view s) {
   std::string out;
@@ -171,7 +145,7 @@ std::string Entities(std::string_view s) {
       const unsigned base = pos < entity.size() && (entity[pos] == 'x' || entity[pos] == 'X') ? (++pos, 16) : 10;
       decoded = pos < entity.size();
       for (; decoded && pos < entity.size(); ++pos) {
-        const int digit = Hex(entity[pos]);
+        const int digit = WebText::Hex(entity[pos]);
         if (digit < 0 || static_cast<unsigned>(digit) >= base || cp > (0x10ffffu - digit) / base) decoded = false;
         else cp = cp * base + digit;
       }

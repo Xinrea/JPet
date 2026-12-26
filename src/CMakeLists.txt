@@ -34,6 +34,7 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceTurn.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceOnnx.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceOnnx.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDynamicLibrary.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSpeech.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSpeech.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceSynthesis.cpp
@@ -48,6 +49,7 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceBilibili.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebSearch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebSearch.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebText.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebFetch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceWebFetch.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDeepSeekWeb.cpp
@@ -63,7 +65,6 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateWatcher.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/UserStateWatcher.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateWatcher.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/PartStateManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/PartStateManager.cpp
