@@ -21,10 +21,24 @@
 
 namespace {
 
+constexpr char PassportHost[] = "passport.bilibili.com";
+
+void SetAccountTimeouts(httplib::SSLClient& client) {
+  client.set_connection_timeout(std::chrono::seconds(3));
+  client.set_read_timeout(std::chrono::seconds(5));
+}
+
 // Use the same request identity for QR generation, polling and ticket exchange.
-httplib::Headers LoginHeaders() {
-  return {{"User-Agent", BilibiliLogin::UserAgent},
-          {"Referer", "https://passport.bilibili.com/"}};
+httplib::Result LoginGet(const std::string& host, const std::string& path,
+                         const std::string& cookies = {}) {
+  httplib::SSLClient client(host, 443);
+  SetAccountTimeouts(client);
+  // Only BilibiliLogin::Resolve may follow a ticket redirect after checking its host.
+  client.set_follow_location(false);
+  httplib::Headers headers = {{"User-Agent", BilibiliLogin::UserAgent},
+                              {"Referer", "https://passport.bilibili.com/"}};
+  if (!cookies.empty()) headers.emplace("Cookie", cookies);
+  return client.Get(path, headers);
 }
 
 BilibiliLogin::Response LoginResponse(const httplib::Response& response) {
@@ -43,13 +57,7 @@ BilibiliLogin::Result ResolveQrLoginCookies(const httplib::Response& poll,
   return BilibiliLogin::Resolve(LoginResponse(poll), loginUrl,
       [](const std::string& host, const std::string& path,
          const std::string& cookies) -> std::optional<BilibiliLogin::Response> {
-        httplib::SSLClient client(host, 443);
-        client.set_follow_location(false);
-        client.set_connection_timeout(std::chrono::seconds(3));
-        client.set_read_timeout(std::chrono::seconds(5));
-        auto headers = LoginHeaders();
-        if (!cookies.empty()) headers.emplace("Cookie", cookies);
-        auto response = client.Get(path, headers);
+        auto response = LoginGet(host, path, cookies);
         if (!response) return std::nullopt;
         return LoginResponse(*response);
       });
@@ -75,6 +83,49 @@ std::string CookieValue(const std::string& cookies, std::string_view wanted) {
     start = end + 1;
   }
   return {};
+}
+
+void LogoutBilibili(const std::string& cookies) {
+  const auto csrf = CookieValue(cookies, "bili_jct");
+  if (csrf.empty()) {
+    LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]bili_jct not found during logout");
+    return;
+  }
+  httplib::SSLClient client(PassportHost, 443);
+  SetAccountTimeouts(client);
+  client.set_follow_location(true);
+  httplib::Headers headers = {{"cookie", cookies}};
+  auto resp = client.Post("/login/exit/v2", headers, "biliCSRF=" + csrf,
+                          "application/x-www-form-urlencoded");
+  if (!resp || resp->status != 200) return;
+  try {
+    auto json = nlohmann::json::parse(resp->body);
+    if (json["code"].get<int>() == 0) {
+      LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Logout successed");
+    } else {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Logout failed but still reset cookies");
+    }
+  } catch (const std::exception&) {
+    LAppPal::PrintLog(LogLevel::Error, "[PanelServer]Parse logout failed: %s",
+                      resp->body.c_str());
+  }
+}
+
+std::string DownloadAvatar(const std::string& source) {
+  std::string host, path;
+  if (!BilibiliLogin::ParseHttpsUrl(source, host, path)) return {};
+  httplib::SSLClient client(host, 443);
+  SetAccountTimeouts(client);
+  // Do not forward login cookies or follow redirects to other hosts.
+  httplib::Headers headers = {{"Referer", "https://www.bilibili.com/"}};
+  std::string body;
+  auto response = client.Get(path, headers, [&body](const char* data, size_t size) {
+    if (size > AccountAvatarCache::MaxImageSize - body.size()) return false;
+    body.append(data, size);
+    return true;
+  });
+  if (!response || response->status != 200) return {};
+  return body;
 }
 
 // Voice settings plus the connected microphones and speakers to choose from.
@@ -632,60 +683,35 @@ void PanelServer::doServe() {
   RegisterBrowseAndSnapshotRoutes(*server);
   RegisterUpdateRoutes(*server);
 
-  server->Delete("/api/account", [&](const httplib::Request &req,
-                                     httplib::Response &res) {
-    string cookies = DataManager::GetInstance()->GetWithDefault("cookies", "");
-    DataManager::GetInstance()->SetRaw("cookies", string(""));
-    DataManager::GetInstance()->SetRaw("uid", string(""));
-    httplib::Headers headers = {{"cookie", cookies}};
-    const auto bili_jct = CookieValue(cookies, "bili_jct");
-    if (!bili_jct.empty()) {
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(true);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Post(
-          "/login/exit/v2", headers, "biliCSRF=" + bili_jct,
-          "application/x-www-form-urlencoded");
-      if (resp && resp->status == 200) {
-        try {
-          auto json = nlohmann::json::parse(resp->body);
-          int code = json["code"].get<int>();
-          if (code == 0) {
-            LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Logout successed");
-          } else {
-            LAppPal::PrintLog(
-                LogLevel::Warn,
-                "[PanelServer]Logout failed but still reset cookies");
-          }
-        } catch (const std::exception &e) {
-          LAppPal::PrintLog(LogLevel::Error,
-                            "[PanelServer]Parse logout failed: %s",
-                            resp->body.c_str());
-        }
-      }
-    } else {
-      LAppPal::PrintLog(LogLevel::Warn,
-                        "[PanelServer]bili_jct not found during logout");
-    }
+  registerAccountRoutes();
+  registerAvatarRoute();
+  registerQrRoutes();
+  initSSE();
+  if (!_stopping) server->listen("127.0.0.1", port);
+  LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Worker exit");
+}
+
+void PanelServer::registerAccountRoutes() {
+  server->Delete("/api/account", [this](const httplib::Request&, httplib::Response& res) {
+    auto* dm = DataManager::GetInstance();
+    const auto cookies = dm->GetWithDefault("cookies", "");
+    dm->SetRaw("cookies", std::string{});
+    dm->SetRaw("uid", std::string{});
+    LogoutBilibili(cookies);
     avatarCache_.ClearAccount();
     BuffManager::GetInstance()->Update();
     res.set_content(R"({"success":true})", "application/json");
   });
 
-  server->Get("/api/account", [this](const httplib::Request &req,
-                                 httplib::Response &res) {
-    string cookies = DataManager::GetInstance()->GetWithDefault("cookies", "");
-    nlohmann::json resp_json = {};
+  server->Get("/api/account", [this](const httplib::Request&, httplib::Response& res) {
+    auto* dm = DataManager::GetInstance();
+    const auto cookies = dm->GetWithDefault("cookies", "");
+    nlohmann::json resp_json = {{"login", false}, {"info", nlohmann::json::object()}};
     if (cookies.empty()) {
       avatarCache_.ClearAccount();
-      resp_json["login"] = false;
-      resp_json["info"] = nlohmann::json::object();
       res.set_content(resp_json.dump(), "application/json");
       return;
     }
-    resp_json["login"] = false;
-    resp_json["info"] = nlohmann::json::object();
 
     httplib::Headers headers = {
         {"cookie", cookies},
@@ -694,9 +720,8 @@ void PanelServer::doServe() {
          "like Gecko) Chrome/128.0.0.0 Safari/537.36"}};
     // nav is the authoritative login check and supplies the current UID.
     // Do not infer account state from the presence of a cookie string.
-    httplib::SSLClient client = httplib::SSLClient("api.bilibili.com", 443);
-    client.set_connection_timeout(std::chrono::seconds(3));
-    client.set_read_timeout(std::chrono::seconds(5));
+    httplib::SSLClient client("api.bilibili.com", 443);
+    SetAccountTimeouts(client);
     auto resp = client.Get("/x/web-interface/nav", headers);
     if (resp && resp->status == 200) {
       try {
@@ -707,8 +732,8 @@ void PanelServer::doServe() {
         if (loggedIn && data.contains("mid") && !data.at("mid").is_null() &&
             data.at("mid").get<long long>() > 0) {
           const auto uid = std::to_string(data.at("mid").get<long long>());
-          DataManager::GetInstance()->SetRaw("uid", uid);
-          DataManager::GetInstance()->SetRaw("uname", data.value("uname", std::string{"用户 "} + uid));
+          dm->SetRaw("uid", uid);
+          dm->SetRaw("uname", data.value("uname", std::string{"用户 "} + uid));
           resp_json["login"] = true;
           resp_json["info"]["uname"] =
               data.value("uname", std::string{});
@@ -718,7 +743,7 @@ void PanelServer::doServe() {
           resp_json["info"]["level"] = BuffManager::GetInstance()->MedalLevel();
         } else {
           avatarCache_.ClearAccount();
-          DataManager::GetInstance()->SetRaw("uid", string(""));
+          dm->SetRaw("uid", std::string{});
         }
         res.set_content(resp_json.dump(), "application/json");
         return;
@@ -730,9 +755,10 @@ void PanelServer::doServe() {
     resp_json["error"] = "账号信息服务暂时不可用";
     res.set_content(resp_json.dump(), "application/json");
   });
+}
 
-  server->Get("/api/account/avatar", [this](const httplib::Request &req,
-                                           httplib::Response &res) {
+void PanelServer::registerAvatarRoute() {
+  server->Get("/api/account/avatar", [this](const httplib::Request& req, httplib::Response& res) {
     if (!req.has_param("uid") || !req.has_param("v")) {
       res.set_header("Cache-Control", "no-store");
       res.status = 400;
@@ -740,27 +766,8 @@ void PanelServer::doServe() {
     }
     const auto directory = std::filesystem::path(LAppDefine::documentPath) /
                            "cache" / "avatars";
-    auto image = avatarCache_.Get(
-        req.get_param_value("uid"), req.get_param_value("v"), directory,
-        [](const std::string& source) -> std::string {
-          std::string host, path;
-          if (!BilibiliLogin::ParseHttpsUrl(source, host, path)) return {};
-          httplib::SSLClient client(host, 443);
-          client.set_connection_timeout(std::chrono::seconds(3));
-          client.set_read_timeout(std::chrono::seconds(5));
-          // Do not forward login cookies or follow redirects to other hosts.
-          httplib::Headers headers = {{"Referer", "https://www.bilibili.com/"}};
-          std::string body;
-          auto response = client.Get(path, headers,
-              [&body](const char* data, size_t size) {
-                if (size > AccountAvatarCache::MaxImageSize - body.size())
-                  return false;
-                body.append(data, size);
-                return true;
-              });
-          if (!response || response->status != 200) return {};
-          return body;
-        });
+    auto image = avatarCache_.Get(req.get_param_value("uid"), req.get_param_value("v"),
+                                  directory, DownloadAvatar);
     if (image.body.empty()) {
       res.set_header("Cache-Control", "no-store");
       res.status = 404;
@@ -770,97 +777,78 @@ void PanelServer::doServe() {
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_content(std::move(image.body), image.contentType);
   });
+}
 
-  server->Get("/api/account/qr", [&](const httplib::Request &req,
-                                          httplib::Response &res) {
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(false);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Get("/x/passport-login/web/qrcode/generate", LoginHeaders());
-      if (resp && resp->status == 200) {
-        try {
-          auto json = nlohmann::json::parse(resp->body);
-          const auto qrKey =
-              json.at("data").at("qrcode_key").get<std::string>();
-          nlohmann::json resp_json = {};
-          resp_json["url"] = json.at("data").at("url");
-          resp_json["key"] = qrKey;
-          res.set_content(resp_json.dump(), "application/json");
-          return;
-        } catch (const std::exception &e) {
-          LAppPal::PrintLog(LogLevel::Warn,
-                            "[PanelServer]Parse QR generate failed: %s", e.what());
-        }
-      }
-      if (resp) {
-        LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed %d", resp->status);
-      } else {
-        LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed");
-      }
-      res.status = 502;
-      res.set_content(R"({"error":"登录服务暂时不可用"})", "application/json");
-  });
-  server->Get("/api/account/qr-status", [&](const httplib::Request &req,
-                                          httplib::Response &res) {
-      auto resp_json = nlohmann::json::object();
-      const auto currentOauthKey = req.get_param_value("qrcode_key");
-      if (currentOauthKey.empty()) {
-        res.status = 400;
-        resp_json["success"] = false;
-        resp_json["error"] = "二维码尚未生成";
-        res.set_content(resp_json.dump(), "application/json");
-        return;
-      }
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(false);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Get(
-          "/x/passport-login/web/qrcode/poll?qrcode_key=" + currentOauthKey,
-          LoginHeaders());
-      if (!resp || resp->status != 200) {
-        res.status = 502;
-        resp_json["success"] = false;
-        resp_json["error"] = "登录服务暂时不可用";
-        res.set_content(resp_json.dump(), "application/json");
-        return;
-      }
+void PanelServer::registerQrRoutes() {
+  server->Get("/api/account/qr", [](const httplib::Request&, httplib::Response& res) {
+    auto resp = LoginGet(PassportHost, "/x/passport-login/web/qrcode/generate");
+    if (resp && resp->status == 200) {
       try {
-        auto json = nlohmann::json::parse(resp->body);
-        const int code = json.at("data").at("code").get<int>();
-        resp_json["code"] = code;
-        resp_json["success"] = false;
-        if (code == 0) {
-          // A complete poll response needs no ticket URL or second request.
-          const auto& data = json.at("data");
-          const auto url = data.contains("url") && data.at("url").is_string()
-                               ? data.at("url").get<std::string>() : std::string{};
-          const auto login = ResolveQrLoginCookies(*resp, url);
-          if (!login.error.empty()) {
-            LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]QR login failed: %s",
-                              login.error.c_str());
-            res.status = 502;
-            resp_json["error"] = "登录成功但未获得完整账号凭据";
-          } else {
-            DataManager::GetInstance()->SetRaw(
-                "cookies", BilibiliLogin::CookieHeader(login.cookies));
-            DataManager::GetInstance()->SetRaw("uid", login.cookies.at("DedeUserID"));
-            resp_json["success"] = true;
-            BuffManager::GetInstance()->Update();
-          }
-        }
-      } catch (const std::exception &e) {
-        res.status = 502;
-        resp_json["success"] = false;
-        resp_json["error"] = "登录响应格式错误";
+        const auto json = nlohmann::json::parse(resp->body);
+        const auto& data = json.at("data");
+        const auto qrKey = data.at("qrcode_key").get<std::string>();
+        nlohmann::json result = {{"url", data.at("url")}, {"key", qrKey}};
+        res.set_content(result.dump(), "application/json");
+        return;
+      } catch (const std::exception& e) {
         LAppPal::PrintLog(LogLevel::Warn,
-                          "[PanelServer]Parse QR status failed: %s", e.what());
+                          "[PanelServer]Parse QR generate failed: %s", e.what());
       }
-      res.set_content(resp_json.dump(), "application/json");
+    }
+    if (resp) {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed %d", resp->status);
+    } else {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed");
+    }
+    JsonError(res, 502, "登录服务暂时不可用");
   });
 
-  initSSE();
-  if (!_stopping) server->listen("127.0.0.1", port);
-  LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Worker exit");
+  server->Get("/api/account/qr-status", [](const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json resp_json = {{"success", false}};
+    const auto qrKey = req.get_param_value("qrcode_key");
+    if (qrKey.empty()) {
+      res.status = 400;
+      resp_json["error"] = "二维码尚未生成";
+      res.set_content(resp_json.dump(), "application/json");
+      return;
+    }
+    auto resp = LoginGet(PassportHost, "/x/passport-login/web/qrcode/poll?qrcode_key=" + qrKey);
+    if (!resp || resp->status != 200) {
+      res.status = 502;
+      resp_json["error"] = "登录服务暂时不可用";
+      res.set_content(resp_json.dump(), "application/json");
+      return;
+    }
+    try {
+      const auto json = nlohmann::json::parse(resp->body);
+      const auto& data = json.at("data");
+      const int code = data.at("code").get<int>();
+      resp_json["code"] = code;
+      if (code == 0) {
+        // A complete poll response needs no ticket URL or second request.
+        const auto url = data.contains("url") && data.at("url").is_string()
+                             ? data.at("url").get<std::string>() : std::string{};
+        const auto login = ResolveQrLoginCookies(*resp, url);
+        if (!login.error.empty()) {
+          LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]QR login failed: %s",
+                            login.error.c_str());
+          res.status = 502;
+          resp_json["error"] = "登录成功但未获得完整账号凭据";
+        } else {
+          auto* dm = DataManager::GetInstance();
+          dm->SetRaw("cookies", BilibiliLogin::CookieHeader(login.cookies));
+          dm->SetRaw("uid", login.cookies.at("DedeUserID"));
+          resp_json["success"] = true;
+          BuffManager::GetInstance()->Update();
+        }
+      }
+    } catch (const std::exception& e) {
+      res.status = 502;
+      resp_json["success"] = false;
+      resp_json["error"] = "登录响应格式错误";
+      LAppPal::PrintLog(LogLevel::Warn,
+                        "[PanelServer]Parse QR status failed: %s", e.what());
+    }
+    res.set_content(resp_json.dump(), "application/json");
+  });
 }

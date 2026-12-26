@@ -33,6 +33,26 @@ def request(port, path, payload=None, content_type="application/json", headers=N
         return error.code, json.load(error)
 
 
+def check_account_routes(port):
+    # The isolated profile has no cookies. Never generate a QR code or poll with a key.
+    assert request(port, "/api/account") == (200, {"login": False, "info": {}})
+    assert request(port, "/api/account", method="DELETE") == (200, {"success": True})
+    for suffix in ("", "?qrcode_key="):
+        assert request(port, "/api/account/qr-status" + suffix) == (
+            400, {"success": False, "error": "二维码尚未生成"}
+        )
+
+    # Avatar errors have an empty body rather than a JSON payload.
+    for query, status in (("uid=1", 400), ("v=missing", 400), ("uid=invalid&v=missing", 404)):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/account/avatar?{query}", timeout=1):
+                raise AssertionError(f"unexpected avatar for {query}")
+        except urllib.error.HTTPError as error:
+            assert error.code == status and error.headers["Cache-Control"] == "no-store", query
+            assert error.read() == b""
+    print("PASS empty account, missing QR key and avatar validation")
+
+
 def check_game_routes(port):
     code, profile = request(port, "/api/profile")
     assert code == 200 and profile["starcnt"] == 0 and "speed" in profile["attributes"]
@@ -173,6 +193,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert re.search(r"""^\s*track\s*=\s*["']invalid["']""", config_path.read_text(), re.MULTILINE)
                 check_other_updates(port, config_path)
                 return
+            check_account_routes(port)
             check_game_routes(port)
             check_task_routes(port)
             check_config_routes(port)
