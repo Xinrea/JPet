@@ -52,9 +52,11 @@ void BuffManager::Update() {
 
 void BuffManager::updateDynamic(const httplib::Headers& headers) {
   const time_t now = time(nullptr);
-  is_dynamic_ =
-      latest_dynamic_ > 0 && latest_dynamic_ <= now &&
-      now - latest_dynamic_ <= 4 * 60 * 60;
+  const auto dynamic_buff_active = [this, now]() {
+    return latest_dynamic_ > 0 && latest_dynamic_ <= now &&
+           now - latest_dynamic_ <= 4 * 60 * 60;
+  };
+  is_dynamic_ = dynamic_buff_active();
   if (now < dynamic_retry_at_ || BilibiliDynamic::IsRateLimited(now)) {
     return;
   }
@@ -148,16 +150,9 @@ void BuffManager::updateDynamic(const httplib::Headers& headers) {
     }
 
     schedule_retry(120);
-    for (const auto& item : *items) {
-      if (BilibiliDynamic::IsLive(item)) {
-        continue;
-      }
-      latest_dynamic_ =
-          std::max(latest_dynamic_, BilibiliDynamic::ExtractPublishedAt(item));
-    }
-    is_dynamic_ =
-        latest_dynamic_ > 0 && latest_dynamic_ <= now &&
-        now - latest_dynamic_ <= 4 * 60 * 60;
+    latest_dynamic_ =
+        BilibiliDynamic::LatestNonLivePublishedAt(*items, latest_dynamic_);
+    is_dynamic_ = dynamic_buff_active();
   } catch (const std::exception& e) {
     schedule_retry(120);
     LAppPal::PrintLog(LogLevel::Warn,

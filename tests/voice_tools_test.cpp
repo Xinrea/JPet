@@ -578,6 +578,31 @@ int main() {
         "dynamics reuse the notifier's text extraction and keep 19-digit IDs");
 
       {
+        using BilibiliDynamic::LatestNonLivePublishedAt;
+        json live = post;
+        live["type"] = "DYNAMIC_TYPE_LIVE";
+        live["modules"]["module_author"]["pub_ts"] = 1700000002;
+        json recommendation = post;
+        recommendation["modules"]["module_dynamic"]["major"]["type"] = "MAJOR_TYPE_LIVE_RCMD";
+        recommendation["modules"]["module_author"]["pub_ts"] = 1700000001;
+        json noId;
+        noId["modules"]["module_author"]["pub_ts"] = "1700000000999";
+        const auto items = json::array({live, post, noId, recommendation});
+        Check(LatestNonLivePublishedAt(items, 0) == 1700000000,
+              "latest non-live timestamp counts ID-less posts and truncates milliseconds");
+        Check(LatestNonLivePublishedAt(json::array({post}), 1699989999) == 1699990000,
+              "a newer timestamp in seconds advances the previous time");
+        Check(LatestNonLivePublishedAt(items, 1700000003) == 1700000003 &&
+              LatestNonLivePublishedAt(json::array(), 1700000003) == 1700000003,
+              "older and empty feeds never move the timestamp backwards");
+        json invalid;
+        invalid["modules"]["module_author"]["pub_ts"] = "invalid";
+        const auto skipped = json::array({live, recommendation, invalid, json::object()});
+        Check(LatestNonLivePublishedAt(skipped, 0) == 0,
+              "live items and invalid or missing timestamps leave the initial time at zero");
+      }
+
+      {
         // Shared dynamic feed transport helpers stay offline: header lookup and
         // the cpr fallback header derivation from the httplib headers.
         const auto dynamicHeaders = BilibiliDynamic::BuildHeaders(

@@ -398,6 +398,15 @@ inline bool IsLive(const nlohmann::json& item) {
          major_type == "MAJOR_TYPE_LIVE_RCMD";
 }
 
+inline int64_t LatestNonLivePublishedAt(const nlohmann::json& items,
+                                       int64_t latest) {
+  for (const auto& item : items) {
+    if (IsLive(item)) continue;
+    latest = std::max(latest, ExtractPublishedAt(item));
+  }
+  return latest;
+}
+
 inline std::string CleanText(std::string value) {
   for (auto& c : value) {
     if (c == '\r' || c == '\n' || c == '\t') c = ' ';
