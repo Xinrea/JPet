@@ -338,6 +338,66 @@ void RegisterVoiceRoutes(httplib::Server& server, int port) {
   });
 }
 
+void SendCurrentWatchList(httplib::Response& res) {
+  std::map<std::string, WatchTarget> targets;
+  LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(targets);
+  nlohmann::json watchList;
+  for (const auto& entry : targets) {
+    const auto& target = entry.second;
+    watchList.push_back({{"uid", target.uid}, {"uname", target.uname}});
+  }
+  res.set_content(nlohmann::json{{"watch_list", watchList}}.dump(), "application/json");
+}
+
+void RegisterNotificationRoutes(httplib::Server& server) {
+  server.Get("/api/config/notify", [](const httplib::Request&, httplib::Response& res) {
+    bool dynamic, live, update;
+    const auto followList = DataManager::GetInstance()->GetFollowList();
+    DataManager::GetInstance()->GetNotify(&dynamic, &live, &update);
+
+    // Unlike PUT and DELETE, GET keeps configured order and unresolved UIDs.
+    std::map<std::string, WatchTarget> targets;
+    LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(targets);
+    nlohmann::json watchList;
+    for (const auto& uid : followList) {
+      watchList.push_back({{"uid", uid}, {"uname", targets[uid].uname}});
+    }
+    nlohmann::json resp = {{"dynamic", dynamic},
+                           {"live", live},
+                           {"update", update},
+                           {"watch_list", watchList}};
+    res.set_content(resp.dump(), "application/json");
+  });
+  server.Post("/api/config/notify", [](const httplib::Request& req, httplib::Response&) {
+    nlohmann::json json = nlohmann::json::parse(req.body);
+    DataManager::GetInstance()->UpdateNotify(json.at("dynamic"),
+                                             json.at("live"),
+                                             json.at("update"));
+    LAppDelegate::GetInstance()->DynamicNotify = json.at("dynamic");
+    LAppDelegate::GetInstance()->LiveNotify = json.at("live");
+    LAppDelegate::GetInstance()->UpdateNotify = json.at("update");
+  });
+  server.Put("/api/config/notify", [](const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json json = nlohmann::json::parse(req.body);
+    std::string uid = json.at("uid");
+    if (uid == "") {
+      LAppPal::PrintLog("[PUT /api/config/notify]UID is empty");
+      res.status = 400;
+    } else {
+      LAppDelegate::GetInstance()->GetUserStateManager()->AddWatcher(uid);
+      DataManager::GetInstance()->AddFollow(uid);
+    }
+    SendCurrentWatchList(res);
+  });
+  server.Delete("/api/config/notify", [](const httplib::Request& req, httplib::Response& res) {
+    auto json = nlohmann::json::parse(req.body);
+    std::string uid = json.at("uid");
+    LAppDelegate::GetInstance()->GetUserStateManager()->RemoveWatcher(uid);
+    DataManager::GetInstance()->RemoveFollow(uid);
+    SendCurrentWatchList(res);
+  });
+}
+
 }  // namespace
 
 void PanelServer::Start() {
@@ -505,82 +565,7 @@ void PanelServer::doServe() {
     DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
     res.status = DataManager::GetInstance()->Save() ? 200 : 500;
   });
-  server->Get("/api/config/notify", [](const httplib::Request &req,
-                                       httplib::Response &res) {
-    bool dynamic, live, update;
-    vector<string> followList = DataManager::GetInstance()->GetFollowList();
-    DataManager::GetInstance()->GetNotify(&dynamic, &live, &update);
-      
-    map<string, WatchTarget> targetList;
-    LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(targetList);
-    nlohmann::json followListJson;
-    for (auto target : followList) {
-      followListJson.push_back({
-          {"uid", target},
-          {"uname", targetList[target].uname},
-      });
-    }
-    nlohmann::json resp = {{"dynamic", dynamic},
-                           {"live", live},
-                           {"update", update},
-                           {"watch_list", followListJson}};
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Post("/api/config/notify", [](const httplib::Request &req,
-                                        httplib::Response &res) {
-    nlohmann::json json = nlohmann::json::parse(req.body);
-    DataManager::GetInstance()->UpdateNotify(json.at("dynamic"),
-                                             json.at("live"),
-                                             json.at("update"));
-    LAppDelegate::GetInstance()->DynamicNotify = json.at("dynamic");
-    LAppDelegate::GetInstance()->LiveNotify = json.at("live");
-    LAppDelegate::GetInstance()->UpdateNotify = json.at("update");
-  });
-  server->Put("/api/config/notify", [](const httplib::Request &req,
-                                       httplib::Response &res) {
-    nlohmann::json json = nlohmann::json::parse(req.body);
-    std::string uid = json.at("uid");
-    if (uid == "") {
-      LAppPal::PrintLog("[PUT /api/config/notify]UID is empty");
-      res.status = 400;
-    } else {
-      LAppDelegate::GetInstance()->GetUserStateManager()->AddWatcher(uid);
-      DataManager::GetInstance()->AddFollow(uid);
-    }
-    // response with updated follow list
-    map<string, WatchTarget> followList;
-    LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(
-        followList);
-    nlohmann::json followListJson;
-    for (auto target : followList) {
-      followListJson.push_back({
-          {"uid", target.second.uid},
-          {"uname", target.second.uname},
-      });
-    }
-    nlohmann::json resp = {{"watch_list", followListJson}};
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Delete("/api/config/notify", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-    auto json = nlohmann::json::parse(req.body);
-    std::string uid = json.at("uid");
-    LAppDelegate::GetInstance()->GetUserStateManager()->RemoveWatcher(uid);
-    DataManager::GetInstance()->RemoveFollow(uid);
-    // response with updated follow list
-    map<string, WatchTarget> followList;
-    LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(
-        followList);
-    nlohmann::json followListJson;
-    for (auto target : followList) {
-      followListJson.push_back({
-          {"uid", target.second.uid},
-          {"uname", target.second.uname},
-      });
-    }
-    nlohmann::json resp = {{"watch_list", followListJson}};
-    res.set_content(resp.dump(), "application/json");
-  });
+  RegisterNotificationRoutes(*server);
   server->Get("/api/config/shortcut", [](const httplib::Request &req,
                                           httplib::Response &res) {
     nlohmann::json shortcuts;
