@@ -124,7 +124,6 @@ class Pipeline {
   Listen listen_ = Listen::Idle;
   bool streaming_ = false;
   uint64_t streamFrom_ = 0, streamStart_ = 0;
-  std::string interim_;
   std::deque<Commit> commits_;
   class LocalWorker;
   std::unique_ptr<LocalWorker> local_;
