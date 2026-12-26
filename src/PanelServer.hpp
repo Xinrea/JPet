@@ -24,6 +24,9 @@ class PanelServer {
   bool DataSinkHandle(httplib::DataSink& sink, uint64_t& cursor);
 
   void doServe();
+  void registerAccountRoutes();
+  void registerAvatarRoute();
+  void registerQrRoutes();
 
  public:
   static PanelServer* GetInstance() {

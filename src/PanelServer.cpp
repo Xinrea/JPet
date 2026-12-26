@@ -21,10 +21,24 @@
 
 namespace {
 
+constexpr char PassportHost[] = "passport.bilibili.com";
+
+void SetAccountTimeouts(httplib::SSLClient& client) {
+  client.set_connection_timeout(std::chrono::seconds(3));
+  client.set_read_timeout(std::chrono::seconds(5));
+}
+
 // Use the same request identity for QR generation, polling and ticket exchange.
-httplib::Headers LoginHeaders() {
-  return {{"User-Agent", BilibiliLogin::UserAgent},
-          {"Referer", "https://passport.bilibili.com/"}};
+httplib::Result LoginGet(const std::string& host, const std::string& path,
+                         const std::string& cookies = {}) {
+  httplib::SSLClient client(host, 443);
+  SetAccountTimeouts(client);
+  // Only BilibiliLogin::Resolve may follow a ticket redirect after checking its host.
+  client.set_follow_location(false);
+  httplib::Headers headers = {{"User-Agent", BilibiliLogin::UserAgent},
+                              {"Referer", "https://passport.bilibili.com/"}};
+  if (!cookies.empty()) headers.emplace("Cookie", cookies);
+  return client.Get(path, headers);
 }
 
 BilibiliLogin::Response LoginResponse(const httplib::Response& response) {
@@ -43,13 +57,7 @@ BilibiliLogin::Result ResolveQrLoginCookies(const httplib::Response& poll,
   return BilibiliLogin::Resolve(LoginResponse(poll), loginUrl,
       [](const std::string& host, const std::string& path,
          const std::string& cookies) -> std::optional<BilibiliLogin::Response> {
-        httplib::SSLClient client(host, 443);
-        client.set_follow_location(false);
-        client.set_connection_timeout(std::chrono::seconds(3));
-        client.set_read_timeout(std::chrono::seconds(5));
-        auto headers = LoginHeaders();
-        if (!cookies.empty()) headers.emplace("Cookie", cookies);
-        auto response = client.Get(path, headers);
+        auto response = LoginGet(host, path, cookies);
         if (!response) return std::nullopt;
         return LoginResponse(*response);
       });
@@ -75,6 +83,49 @@ std::string CookieValue(const std::string& cookies, std::string_view wanted) {
     start = end + 1;
   }
   return {};
+}
+
+void LogoutBilibili(const std::string& cookies) {
+  const auto csrf = CookieValue(cookies, "bili_jct");
+  if (csrf.empty()) {
+    LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]bili_jct not found during logout");
+    return;
+  }
+  httplib::SSLClient client(PassportHost, 443);
+  SetAccountTimeouts(client);
+  client.set_follow_location(true);
+  httplib::Headers headers = {{"cookie", cookies}};
+  auto resp = client.Post("/login/exit/v2", headers, "biliCSRF=" + csrf,
+                          "application/x-www-form-urlencoded");
+  if (!resp || resp->status != 200) return;
+  try {
+    auto json = nlohmann::json::parse(resp->body);
+    if (json["code"].get<int>() == 0) {
+      LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Logout successed");
+    } else {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Logout failed but still reset cookies");
+    }
+  } catch (const std::exception&) {
+    LAppPal::PrintLog(LogLevel::Error, "[PanelServer]Parse logout failed: %s",
+                      resp->body.c_str());
+  }
+}
+
+std::string DownloadAvatar(const std::string& source) {
+  std::string host, path;
+  if (!BilibiliLogin::ParseHttpsUrl(source, host, path)) return {};
+  httplib::SSLClient client(host, 443);
+  SetAccountTimeouts(client);
+  // Do not forward login cookies or follow redirects to other hosts.
+  httplib::Headers headers = {{"Referer", "https://www.bilibili.com/"}};
+  std::string body;
+  auto response = client.Get(path, headers, [&body](const char* data, size_t size) {
+    if (size > AccountAvatarCache::MaxImageSize - body.size()) return false;
+    body.append(data, size);
+    return true;
+  });
+  if (!response || response->status != 200) return {};
+  return body;
 }
 
 // Voice settings plus the connected microphones and speakers to choose from.
@@ -114,6 +165,58 @@ bool LocalRequest(const httplib::Request& req, httplib::Response& res, int port,
 void JsonError(httplib::Response& res, int status, const std::string& error) {
   res.status = status;
   res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
+}
+
+void HandleWebViewLog(const httplib::Request& req, httplib::Response& res) {
+  if (req.body.size() > 4096) {
+    res.status = 413;
+    return;
+  }
+  try {
+    const auto json = nlohmann::json::parse(req.body);
+    const auto message = json.value("message", std::string{});
+    if (message.empty()) {
+      res.status = 400;
+      return;
+    }
+    const auto level = json.value("level", std::string{"error"});
+    auto logLevel = LogLevel::Error;
+    if (level == "debug") logLevel = LogLevel::Debug;
+    else if (level == "info") logLevel = LogLevel::Info;
+    else if (level == "warn") logLevel = LogLevel::Warn;
+    LAppPal::PrintLog(logLevel, "[WebView] %s", message.c_str());
+    res.status = 204;
+  } catch (const std::exception& e) {
+    LAppPal::PrintLog(LogLevel::Warn, "[WebView]Invalid log payload: %s", e.what());
+    res.status = 400;
+  }
+}
+
+void RegisterUpdateRoutes(httplib::Server& server) {
+  server.Get("/api/version", [](const httplib::Request&, httplib::Response& res) {
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(UpdateManager::GetInstance()->Status().dump(), "application/json");
+  });
+  const auto updateAction = [](auto action) {
+    return [action](const httplib::Request& req, httplib::Response& res) {
+      // The panel is same-origin. Reject browser requests from other sites.
+      const auto origin = req.get_header_value("Origin");
+      if (!origin.empty() && origin != "http://127.0.0.1:8053" && origin != "http://localhost:8053") {
+        res.status = 403;
+        res.set_content(R"({"error":"请求来源无效"})", "application/json");
+        return;
+      }
+      std::string error;
+      const bool accepted = (UpdateManager::GetInstance()->*action)(error);
+      auto status = UpdateManager::GetInstance()->Status();
+      if (!accepted) status["error"] = error;
+      res.status = accepted ? 202 : 409;
+      res.set_content(status.dump(), "application/json");
+    };
+  };
+  server.Post("/api/update/check", updateAction(&UpdateManager::Check));
+  server.Post("/api/update/download", updateAction(&UpdateManager::Download));
+  server.Post("/api/update/install", updateAction(&UpdateManager::Install));
 }
 
 void SendGameProfile(httplib::Response& res) {
@@ -397,6 +500,116 @@ void RegisterNotificationRoutes(httplib::Server& server) {
   });
 }
 
+void RegisterDesktopOpenRoutes(httplib::Server& server) {
+  server.Post("/api/config/folder", [](const httplib::Request&, httplib::Response&) {
+    Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
+  });
+  server.Post("/api/openlink", [](const httplib::Request& req, httplib::Response&) {
+    auto json = nlohmann::json::parse(req.body);
+    Platform::Open(json.at("link").get<std::string>());
+  });
+}
+
+void RegisterConfigRoutes(httplib::Server& server, int port) {
+  server.Get("/api/config/audio", [](const httplib::Request&, httplib::Response& res) {
+    const nlohmann::json json = DataManager::GetInstance()->GetAudio();
+    res.set_content(json.dump(), "application/json");
+  });
+  RegisterVoiceRoutes(server, port);
+  server.Post("/api/config/audio", [](const httplib::Request& req, httplib::Response& res) {
+    LAppPal::PrintLog("POST /api/config/audio");
+    try {
+      auto json = nlohmann::json::parse(req.body);
+      DataManager::GetInstance()->UpdateAudio(json.get<AudioSettings>());
+      res.status = DataManager::GetInstance()->Save() ? 200 : 500;
+    } catch (nlohmann::json::exception& e) {
+      LAppPal::PrintLog("json parse error: %s", e.what());
+      res.status = 400;
+    }
+  });
+
+  server.Get("/api/config/display", [](const httplib::Request&, httplib::Response& res) {
+    bool green = LAppDelegate::GetInstance()->Green;
+    bool limit = LAppDelegate::GetInstance()->isLimit;
+    nlohmann::json resp = {{"green", green},
+                           {"limit", limit},
+                           {"scale", LAppDelegate::GetInstance()->GetScale()}};
+    res.set_content(resp.dump(), "application/json");
+  });
+  server.Post("/api/config/display", [](const httplib::Request& req, httplib::Response& res) {
+    LAppPal::PrintLog("POST /api/config/display");
+    try {
+      const auto json = nlohmann::json::parse(req.body);
+      if (!json.at("scale").is_number() || !DisplayScale::Valid(json.at("scale").get<double>())) {
+        res.status = 400;
+        res.set_content(R"({"error":"角色缩放需在 0.1 到 3 倍之间"})", "application/json");
+        return;
+      }
+      const bool green = json.at("green").get<bool>();
+      const bool limit = json.at("limit").get<bool>();
+      auto* app = LAppDelegate::GetInstance();
+      app->SetGreen(green);
+      app->SetLimit(limit);
+      app->SetScale(json.at("scale"));
+      res.status = app->SaveSettings() ? 200 : 500;
+    } catch (nlohmann::json::exception& e) {
+      LAppPal::PrintLog("json parse error: %s", e.what());
+      res.status = 400;
+    }
+  });
+
+  server.Get("/api/config/other", [](const httplib::Request&, httplib::Response& res) {
+    nlohmann::json resp;
+    resp["track"] = DataManager::GetInstance()->IsTracking();
+    resp["dropfile"] = DataManager::GetInstance()->GetDropFile();
+    res.set_content(resp.dump(), "application/json");
+  });
+  server.Post("/api/config/other", [](const httplib::Request& req, httplib::Response& res) {
+    auto json = nlohmann::json::parse(req.body);
+    DataManager::GetInstance()->IsTracking(json.at("track"));
+    DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
+    res.status = DataManager::GetInstance()->Save() ? 200 : 500;
+  });
+  RegisterNotificationRoutes(server);
+
+  server.Get("/api/config/shortcut", [](const httplib::Request&, httplib::Response& res) {
+    nlohmann::json shortcuts;
+    auto dm = DataManager::GetInstance();
+    for (int i = 0; i < 4; i++) {
+      const auto prefix = "shortcut." + std::to_string(i);
+      shortcuts.push_back({{"type", dm->GetWithDefault(prefix + ".type", 3)},
+                           {"param", dm->GetWithDefault(prefix + ".param", "")}});
+    }
+    res.set_content(shortcuts.dump(), "application/json");
+  });
+  server.Post("/api/config/shortcut/:id", [](const httplib::Request& req, httplib::Response&) {
+    std::string id = req.path_params.at("id");
+    auto json = nlohmann::json::parse(req.body);
+    auto dm = DataManager::GetInstance();
+    dm->SetRaw("shortcut." + id + ".type", json.at("type").get<int>());
+    dm->SetRaw<std::string>("shortcut." + id + ".param", json.at("param").get<std::string>());
+  });
+}
+
+void RegisterBrowseAndSnapshotRoutes(httplib::Server& server) {
+  server.Get("/api/dialog/browse/:type", [](const httplib::Request& req, httplib::Response& res) {
+    const auto& type = req.path_params.at("type");
+    std::wstring path;
+    bool success = false;
+    if (type == "file") {
+      success = LAppPal::BrowseFile(path);
+    } else if (type == "folder") {
+      success = LAppPal::BrowseFolder(path);
+    }
+    nlohmann::json response = {{"success", success}};
+    if (success) response["path"] = LAppPal::WStringToString(path);
+    res.set_content(response.dump(), "application/json");
+  });
+  server.Post("/api/snapshot", [](const httplib::Request&, httplib::Response&) {
+    LAppDelegate::GetInstance()->Snapshot();
+  });
+}
+
 }  // namespace
 
 void PanelServer::Start() {
@@ -462,241 +675,43 @@ void PanelServer::doServe() {
     }
   }
   server->set_base_dir("resources/panel/dist");
-  server->Post("/api/log", [](const httplib::Request &req,
-                              httplib::Response &res) {
-    if (req.body.size() > 4096) {
-      res.status = 413;
-      return;
-    }
-    try {
-      const auto json = nlohmann::json::parse(req.body);
-      const auto message = json.value("message", std::string{});
-      if (message.empty()) {
-        res.status = 400;
-        return;
-      }
-      const auto level = json.value("level", std::string{"error"});
-      if (level == "debug") {
-        LAppPal::PrintLog(LogLevel::Debug, "[WebView] %s", message.c_str());
-      } else if (level == "info") {
-        LAppPal::PrintLog(LogLevel::Info, "[WebView] %s", message.c_str());
-      } else if (level == "warn") {
-        LAppPal::PrintLog(LogLevel::Warn, "[WebView] %s", message.c_str());
-      } else {
-        LAppPal::PrintLog(LogLevel::Error, "[WebView] %s", message.c_str());
-      }
-      res.status = 204;
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Warn, "[WebView]Invalid log payload: %s",
-                        e.what());
-      res.status = 400;
-    }
-  });
+  server->Post("/api/log", HandleWebViewLog);
   RegisterGameRoutes(*server);
   RegisterTaskRoutes(*server);
-  server->Post("/api/config/folder", [](const httplib::Request &req, httplib::Response &res) {
-    Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
-  });
-  server->Post("/api/openlink",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 auto json = nlohmann::json::parse(req.body);
-                 Platform::Open(json.at("link").get<std::string>());
-               });
-  server->Get("/api/config/audio",
-              [](const httplib::Request &req, httplib::Response &res) {
-                const nlohmann::json json = DataManager::GetInstance()->GetAudio();
-                res.set_content(json.dump(), "application/json");
-              });
-  RegisterVoiceRoutes(*server, port);
-  server->Post("/api/config/audio",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 LAppPal::PrintLog("POST /api/config/audio");
-                 try {
-                   auto json = nlohmann::json::parse(req.body);
-                   DataManager::GetInstance()->UpdateAudio(json.get<AudioSettings>());
-                   res.status = DataManager::GetInstance()->Save() ? 200 : 500;
-                 } catch (nlohmann::json::exception &e) {
-                   LAppPal::PrintLog("json parse error: %s", e.what());
-                   res.status = 400;
-                 }
-               });
-  server->Get("/api/config/display", [](const httplib::Request &req,
-                                        httplib::Response &res) {
-    bool green = LAppDelegate::GetInstance()->Green;
-    bool limit = LAppDelegate::GetInstance()->isLimit;
-    nlohmann::json resp = {{"green", green},
-                           {"limit", limit},
-                           {"scale", LAppDelegate::GetInstance()->GetScale()}};
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Post("/api/config/display",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 LAppPal::PrintLog("POST /api/config/display");
-                 try {
-                   const auto json = nlohmann::json::parse(req.body);
-                   if (!json.at("scale").is_number() || !DisplayScale::Valid(json.at("scale").get<double>())) {
-                     res.status = 400;
-                     res.set_content(R"({"error":"角色缩放需在 0.1 到 3 倍之间"})", "application/json");
-                     return;
-                   }
-                   const bool green = json.at("green").get<bool>();
-                   const bool limit = json.at("limit").get<bool>();
-                   auto* app = LAppDelegate::GetInstance();
-                   app->SetGreen(green);
-                   app->SetLimit(limit);
-                   app->SetScale(json.at("scale"));
-                   res.status = app->SaveSettings() ? 200 : 500;
-                 } catch (nlohmann::json::exception &e) {
-                   LAppPal::PrintLog("json parse error: %s", e.what());
-                   res.status = 400;
-                 }
-               });
-  server->Get("/api/config/other", [](const httplib::Request &req,
-                                      httplib::Response &res) {
-    nlohmann::json resp;
-    resp["track"] =  DataManager::GetInstance()->IsTracking();
-    resp["dropfile"] = DataManager::GetInstance()->GetDropFile();
-    res.set_content(resp.dump(), "application/json");
-  });
-  server->Post("/api/config/other", [](const httplib::Request &req, httplib::Response &res) {
-    auto json = nlohmann::json::parse(req.body);
-    DataManager::GetInstance()->IsTracking(json.at("track"));
-    DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
-    res.status = DataManager::GetInstance()->Save() ? 200 : 500;
-  });
-  RegisterNotificationRoutes(*server);
-  server->Get("/api/config/shortcut", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-    nlohmann::json shortcuts;
-    auto dm = DataManager::GetInstance();
-    // contain 4 items
-    for (int i = 0; i < 4; i++) {
-      shortcuts.push_back(
-          {{"type",
-            dm->GetWithDefault("shortcut." + std::to_string(i) + ".type", 3)},
-           {"param", dm->GetWithDefault(
-                         "shortcut." + std::to_string(i) + ".param", "")}});
-    }
-    res.set_content(shortcuts.dump(), "application/json");
-  });
-  server->Post("/api/config/shortcut/:id",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 string id = req.path_params.at("id");
-                 auto json = nlohmann::json::parse(req.body);
-                 auto dm = DataManager::GetInstance();
-                 dm->SetRaw("shortcut." + id + ".type", json.at("type").get<int>());
-                 dm->SetRaw<string>("shortcut." + id + ".param", json.at("param").get<string>());
-               });
-  server->Get("/api/dialog/browse/:type",
-              [](const httplib::Request &req, httplib::Response &res) {
-                string t = req.path_params.at("type");
-                nlohmann::json response;
-                wstring path;
-                if (t == "file") {
-                  if (LAppPal::BrowseFile(path)) {
-                    response["success"] = true;
-                    response["path"] = LAppPal::WStringToString(path);
-                  } else {
-                    response["success"] = false;
-                  }
-                  res.set_content(response.dump(), "application/json");
-                  return;
-                }
-                if (t == "folder") {
-                  if (LAppPal::BrowseFolder(path)) {
-                    response["success"] = true;
-                    response["path"] = LAppPal::WStringToString(path);
-                  } else {
-                    response["success"] = false;
-                  }
-                  res.set_content(response.dump(), "application/json");
-                  return;
-                }
-                response["success"] = false;
-                res.set_content(response.dump(), "application/json");
-              });
-  server->Post("/api/snapshot", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-      LAppDelegate::GetInstance()->Snapshot();
-  });
-  server->Get("/api/version", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-      res.set_header("Cache-Control", "no-store");
-      res.set_content(UpdateManager::GetInstance()->Status().dump(), "application/json");
-  });
-  const auto updateAction = [](auto action) {
-    return [action](const httplib::Request& req, httplib::Response& res) {
-      // The panel is same-origin. Reject browser requests from other sites.
-      const auto origin = req.get_header_value("Origin");
-      if (!origin.empty() && origin != "http://127.0.0.1:8053" && origin != "http://localhost:8053") {
-        res.status = 403; res.set_content(R"({"error":"请求来源无效"})", "application/json"); return;
-      }
-      std::string error;
-      const bool accepted = (UpdateManager::GetInstance()->*action)(error);
-      auto status = UpdateManager::GetInstance()->Status();
-      if (!accepted) status["error"] = error;
-      res.status = accepted ? 202 : 409;
-      res.set_content(status.dump(), "application/json");
-    };
-  };
-  server->Post("/api/update/check", updateAction(&UpdateManager::Check));
-  server->Post("/api/update/download", updateAction(&UpdateManager::Download));
-  server->Post("/api/update/install", updateAction(&UpdateManager::Install));
+  RegisterDesktopOpenRoutes(*server);
+  RegisterConfigRoutes(*server, port);
+  RegisterBrowseAndSnapshotRoutes(*server);
+  RegisterUpdateRoutes(*server);
 
-  server->Delete("/api/account", [&](const httplib::Request &req,
-                                     httplib::Response &res) {
-    string cookies = DataManager::GetInstance()->GetWithDefault("cookies", "");
-    DataManager::GetInstance()->SetRaw("cookies", string(""));
-    DataManager::GetInstance()->SetRaw("uid", string(""));
-    httplib::Headers headers = {{"cookie", cookies}};
-    const auto bili_jct = CookieValue(cookies, "bili_jct");
-    if (!bili_jct.empty()) {
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(true);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Post(
-          "/login/exit/v2", headers, "biliCSRF=" + bili_jct,
-          "application/x-www-form-urlencoded");
-      if (resp && resp->status == 200) {
-        try {
-          auto json = nlohmann::json::parse(resp->body);
-          int code = json["code"].get<int>();
-          if (code == 0) {
-            LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Logout successed");
-          } else {
-            LAppPal::PrintLog(
-                LogLevel::Warn,
-                "[PanelServer]Logout failed but still reset cookies");
-          }
-        } catch (const std::exception &e) {
-          LAppPal::PrintLog(LogLevel::Error,
-                            "[PanelServer]Parse logout failed: %s",
-                            resp->body.c_str());
-        }
-      }
-    } else {
-      LAppPal::PrintLog(LogLevel::Warn,
-                        "[PanelServer]bili_jct not found during logout");
-    }
+  registerAccountRoutes();
+  registerAvatarRoute();
+  registerQrRoutes();
+  initSSE();
+  if (!_stopping) server->listen("127.0.0.1", port);
+  LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Worker exit");
+}
+
+void PanelServer::registerAccountRoutes() {
+  server->Delete("/api/account", [this](const httplib::Request&, httplib::Response& res) {
+    auto* dm = DataManager::GetInstance();
+    const auto cookies = dm->GetWithDefault("cookies", "");
+    dm->SetRaw("cookies", std::string{});
+    dm->SetRaw("uid", std::string{});
+    LogoutBilibili(cookies);
     avatarCache_.ClearAccount();
     BuffManager::GetInstance()->Update();
     res.set_content(R"({"success":true})", "application/json");
   });
 
-  server->Get("/api/account", [this](const httplib::Request &req,
-                                 httplib::Response &res) {
-    string cookies = DataManager::GetInstance()->GetWithDefault("cookies", "");
-    nlohmann::json resp_json = {};
+  server->Get("/api/account", [this](const httplib::Request&, httplib::Response& res) {
+    auto* dm = DataManager::GetInstance();
+    const auto cookies = dm->GetWithDefault("cookies", "");
+    nlohmann::json resp_json = {{"login", false}, {"info", nlohmann::json::object()}};
     if (cookies.empty()) {
       avatarCache_.ClearAccount();
-      resp_json["login"] = false;
-      resp_json["info"] = nlohmann::json::object();
       res.set_content(resp_json.dump(), "application/json");
       return;
     }
-    resp_json["login"] = false;
-    resp_json["info"] = nlohmann::json::object();
 
     httplib::Headers headers = {
         {"cookie", cookies},
@@ -705,9 +720,8 @@ void PanelServer::doServe() {
          "like Gecko) Chrome/128.0.0.0 Safari/537.36"}};
     // nav is the authoritative login check and supplies the current UID.
     // Do not infer account state from the presence of a cookie string.
-    httplib::SSLClient client = httplib::SSLClient("api.bilibili.com", 443);
-    client.set_connection_timeout(std::chrono::seconds(3));
-    client.set_read_timeout(std::chrono::seconds(5));
+    httplib::SSLClient client("api.bilibili.com", 443);
+    SetAccountTimeouts(client);
     auto resp = client.Get("/x/web-interface/nav", headers);
     if (resp && resp->status == 200) {
       try {
@@ -718,8 +732,8 @@ void PanelServer::doServe() {
         if (loggedIn && data.contains("mid") && !data.at("mid").is_null() &&
             data.at("mid").get<long long>() > 0) {
           const auto uid = std::to_string(data.at("mid").get<long long>());
-          DataManager::GetInstance()->SetRaw("uid", uid);
-          DataManager::GetInstance()->SetRaw("uname", data.value("uname", std::string{"用户 "} + uid));
+          dm->SetRaw("uid", uid);
+          dm->SetRaw("uname", data.value("uname", std::string{"用户 "} + uid));
           resp_json["login"] = true;
           resp_json["info"]["uname"] =
               data.value("uname", std::string{});
@@ -729,7 +743,7 @@ void PanelServer::doServe() {
           resp_json["info"]["level"] = BuffManager::GetInstance()->MedalLevel();
         } else {
           avatarCache_.ClearAccount();
-          DataManager::GetInstance()->SetRaw("uid", string(""));
+          dm->SetRaw("uid", std::string{});
         }
         res.set_content(resp_json.dump(), "application/json");
         return;
@@ -741,9 +755,10 @@ void PanelServer::doServe() {
     resp_json["error"] = "账号信息服务暂时不可用";
     res.set_content(resp_json.dump(), "application/json");
   });
+}
 
-  server->Get("/api/account/avatar", [this](const httplib::Request &req,
-                                           httplib::Response &res) {
+void PanelServer::registerAvatarRoute() {
+  server->Get("/api/account/avatar", [this](const httplib::Request& req, httplib::Response& res) {
     if (!req.has_param("uid") || !req.has_param("v")) {
       res.set_header("Cache-Control", "no-store");
       res.status = 400;
@@ -751,27 +766,8 @@ void PanelServer::doServe() {
     }
     const auto directory = std::filesystem::path(LAppDefine::documentPath) /
                            "cache" / "avatars";
-    auto image = avatarCache_.Get(
-        req.get_param_value("uid"), req.get_param_value("v"), directory,
-        [](const std::string& source) -> std::string {
-          std::string host, path;
-          if (!BilibiliLogin::ParseHttpsUrl(source, host, path)) return {};
-          httplib::SSLClient client(host, 443);
-          client.set_connection_timeout(std::chrono::seconds(3));
-          client.set_read_timeout(std::chrono::seconds(5));
-          // Do not forward login cookies or follow redirects to other hosts.
-          httplib::Headers headers = {{"Referer", "https://www.bilibili.com/"}};
-          std::string body;
-          auto response = client.Get(path, headers,
-              [&body](const char* data, size_t size) {
-                if (size > AccountAvatarCache::MaxImageSize - body.size())
-                  return false;
-                body.append(data, size);
-                return true;
-              });
-          if (!response || response->status != 200) return {};
-          return body;
-        });
+    auto image = avatarCache_.Get(req.get_param_value("uid"), req.get_param_value("v"),
+                                  directory, DownloadAvatar);
     if (image.body.empty()) {
       res.set_header("Cache-Control", "no-store");
       res.status = 404;
@@ -781,97 +777,78 @@ void PanelServer::doServe() {
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_content(std::move(image.body), image.contentType);
   });
+}
 
-  server->Get("/api/account/qr", [&](const httplib::Request &req,
-                                          httplib::Response &res) {
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(false);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Get("/x/passport-login/web/qrcode/generate", LoginHeaders());
-      if (resp && resp->status == 200) {
-        try {
-          auto json = nlohmann::json::parse(resp->body);
-          const auto qrKey =
-              json.at("data").at("qrcode_key").get<std::string>();
-          nlohmann::json resp_json = {};
-          resp_json["url"] = json.at("data").at("url");
-          resp_json["key"] = qrKey;
-          res.set_content(resp_json.dump(), "application/json");
-          return;
-        } catch (const std::exception &e) {
-          LAppPal::PrintLog(LogLevel::Warn,
-                            "[PanelServer]Parse QR generate failed: %s", e.what());
-        }
-      }
-      if (resp) {
-        LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed %d", resp->status);
-      } else {
-        LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed");
-      }
-      res.status = 502;
-      res.set_content(R"({"error":"登录服务暂时不可用"})", "application/json");
-  });
-  server->Get("/api/account/qr-status", [&](const httplib::Request &req,
-                                          httplib::Response &res) {
-      auto resp_json = nlohmann::json::object();
-      const auto currentOauthKey = req.get_param_value("qrcode_key");
-      if (currentOauthKey.empty()) {
-        res.status = 400;
-        resp_json["success"] = false;
-        resp_json["error"] = "二维码尚未生成";
-        res.set_content(resp_json.dump(), "application/json");
-        return;
-      }
-      httplib::SSLClient login_cli("passport.bilibili.com", 443);
-      login_cli.set_follow_location(false);
-      login_cli.set_connection_timeout(std::chrono::seconds(3));
-      login_cli.set_read_timeout(std::chrono::seconds(5));
-      auto resp = login_cli.Get(
-          "/x/passport-login/web/qrcode/poll?qrcode_key=" + currentOauthKey,
-          LoginHeaders());
-      if (!resp || resp->status != 200) {
-        res.status = 502;
-        resp_json["success"] = false;
-        resp_json["error"] = "登录服务暂时不可用";
-        res.set_content(resp_json.dump(), "application/json");
-        return;
-      }
+void PanelServer::registerQrRoutes() {
+  server->Get("/api/account/qr", [](const httplib::Request&, httplib::Response& res) {
+    auto resp = LoginGet(PassportHost, "/x/passport-login/web/qrcode/generate");
+    if (resp && resp->status == 200) {
       try {
-        auto json = nlohmann::json::parse(resp->body);
-        const int code = json.at("data").at("code").get<int>();
-        resp_json["code"] = code;
-        resp_json["success"] = false;
-        if (code == 0) {
-          // A complete poll response needs no ticket URL or second request.
-          const auto& data = json.at("data");
-          const auto url = data.contains("url") && data.at("url").is_string()
-                               ? data.at("url").get<std::string>() : std::string{};
-          const auto login = ResolveQrLoginCookies(*resp, url);
-          if (!login.error.empty()) {
-            LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]QR login failed: %s",
-                              login.error.c_str());
-            res.status = 502;
-            resp_json["error"] = "登录成功但未获得完整账号凭据";
-          } else {
-            DataManager::GetInstance()->SetRaw(
-                "cookies", BilibiliLogin::CookieHeader(login.cookies));
-            DataManager::GetInstance()->SetRaw("uid", login.cookies.at("DedeUserID"));
-            resp_json["success"] = true;
-            BuffManager::GetInstance()->Update();
-          }
-        }
-      } catch (const std::exception &e) {
-        res.status = 502;
-        resp_json["success"] = false;
-        resp_json["error"] = "登录响应格式错误";
+        const auto json = nlohmann::json::parse(resp->body);
+        const auto& data = json.at("data");
+        const auto qrKey = data.at("qrcode_key").get<std::string>();
+        nlohmann::json result = {{"url", data.at("url")}, {"key", qrKey}};
+        res.set_content(result.dump(), "application/json");
+        return;
+      } catch (const std::exception& e) {
         LAppPal::PrintLog(LogLevel::Warn,
-                          "[PanelServer]Parse QR status failed: %s", e.what());
+                          "[PanelServer]Parse QR generate failed: %s", e.what());
       }
-      res.set_content(resp_json.dump(), "application/json");
+    }
+    if (resp) {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed %d", resp->status);
+    } else {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Get QrCode failed");
+    }
+    JsonError(res, 502, "登录服务暂时不可用");
   });
 
-  initSSE();
-  if (!_stopping) server->listen("127.0.0.1", port);
-  LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Worker exit");
+  server->Get("/api/account/qr-status", [](const httplib::Request& req, httplib::Response& res) {
+    nlohmann::json resp_json = {{"success", false}};
+    const auto qrKey = req.get_param_value("qrcode_key");
+    if (qrKey.empty()) {
+      res.status = 400;
+      resp_json["error"] = "二维码尚未生成";
+      res.set_content(resp_json.dump(), "application/json");
+      return;
+    }
+    auto resp = LoginGet(PassportHost, "/x/passport-login/web/qrcode/poll?qrcode_key=" + qrKey);
+    if (!resp || resp->status != 200) {
+      res.status = 502;
+      resp_json["error"] = "登录服务暂时不可用";
+      res.set_content(resp_json.dump(), "application/json");
+      return;
+    }
+    try {
+      const auto json = nlohmann::json::parse(resp->body);
+      const auto& data = json.at("data");
+      const int code = data.at("code").get<int>();
+      resp_json["code"] = code;
+      if (code == 0) {
+        // A complete poll response needs no ticket URL or second request.
+        const auto url = data.contains("url") && data.at("url").is_string()
+                             ? data.at("url").get<std::string>() : std::string{};
+        const auto login = ResolveQrLoginCookies(*resp, url);
+        if (!login.error.empty()) {
+          LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]QR login failed: %s",
+                            login.error.c_str());
+          res.status = 502;
+          resp_json["error"] = "登录成功但未获得完整账号凭据";
+        } else {
+          auto* dm = DataManager::GetInstance();
+          dm->SetRaw("cookies", BilibiliLogin::CookieHeader(login.cookies));
+          dm->SetRaw("uid", login.cookies.at("DedeUserID"));
+          resp_json["success"] = true;
+          BuffManager::GetInstance()->Update();
+        }
+      }
+    } catch (const std::exception& e) {
+      res.status = 502;
+      resp_json["success"] = false;
+      resp_json["error"] = "登录响应格式错误";
+      LAppPal::PrintLog(LogLevel::Warn,
+                        "[PanelServer]Parse QR status failed: %s", e.what());
+    }
+    res.set_content(resp_json.dump(), "application/json");
+  });
 }
