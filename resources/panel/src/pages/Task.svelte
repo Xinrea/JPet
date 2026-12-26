@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy } from "svelte";
+  import { requestJsonAction } from "../requestJsonAction.js";
   import { visibleInterval } from "../visibleInterval.js";
   import AttributeIcon from "../components/AttributeIcon.svelte";
   import { Button, Modal, Tooltip } from "flowbite-svelte";
@@ -71,12 +72,10 @@
     error = "";
     ++requestVersion;
     try {
-      const response = await fetch(url, {
+      const data = await requestJsonAction(url, {
         method,
         ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "任务操作失败，请重试。");
+      }, "任务操作失败，请重试。");
       applyState(data);
       if (url === "/api/task/queue/upgrade") dispatch("refresh");
       statusError = "";
