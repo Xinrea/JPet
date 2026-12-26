@@ -18,6 +18,7 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/LAppView.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/AudioFiles.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/AudioManager.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/AudioSettings.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceChat.cpp

@@ -1,3 +1,4 @@
+#include "AudioFiles.hpp"
 #include "AudioSettings.hpp"
 #include "DisplayScale.hpp"
 #include "VoiceTools.hpp"
@@ -6,9 +7,11 @@
 #include "VoiceSettingsQueue.hpp"
 #include <chrono>
 #include <atomic>
+#include <climits>
 #include <future>
 #include <iostream>
 #include <map>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -102,6 +105,33 @@ int main() {
       bool rejected = false;
       try { json{{"volume", 20}, {"mute", false}}.get<AudioSettings>(); } catch (const json::exception&) { rejected = true; }
       Check(rejected, "panel audio updates must send every field");
+    }
+    {
+      using Mode = AudioFiles::IndexMode;
+      AudioFiles files;
+      files.Append({L"", L"S.mp3", L"I.mp3", L"R.mp3", L"t_head.mp3", L"other.mp3"});
+      std::mt19937 random(123);
+      auto expected = random;
+      Check(!files.Indexed(AudioType::START, 0, Mode::Windows) &&
+            !files.Indexed(AudioType::IDLE, INT_MIN, Mode::MacOS) &&
+            !files.Random(AudioType::CLICK, random) && random == expected,
+            "unknown and uppercase prefixes leave no selection and consume no random draw");
+
+      files.Append({L"s3.mp3", L"i2.mp3", L"s1.mp3", L"r1.mp3", L"s2.mp3", L"i1.mp3"});
+      Check(files.Indexed(AudioType::START, 3, Mode::MacOS) == L"resources/audios/s3.mp3" &&
+            files.Indexed(AudioType::IDLE, 3, Mode::Windows) == L"resources/audios/i1.mp3" &&
+            files.Indexed(AudioType::CLICK, 0, Mode::MacOS) == L"resources/audios/r1.mp3",
+            "each prefix wraps in ListFolder order and resolves under the audio directory");
+      Check(files.Indexed(AudioType::START, -1, Mode::Windows) == L"resources/audios/s3.mp3" &&
+            files.Indexed(AudioType::START, INT_MIN, Mode::Windows) == L"resources/audios/s2.mp3",
+            "Windows converts negative indices to size_t before modulo");
+      Check(files.Indexed(AudioType::START, -1, Mode::MacOS) == L"resources/audios/s2.mp3" &&
+            files.Indexed(AudioType::START, INT_MIN, Mode::MacOS) == L"resources/audios/s1.mp3",
+            "macOS wraps negative indices from the end without overflowing");
+      const auto index = std::uniform_int_distribution<std::size_t>(0, 2)(expected);
+      Check(files.Random(AudioType::START, random) ==
+            files.Indexed(AudioType::START, static_cast<int>(index), Mode::MacOS) && random == expected,
+            "macOS draws uniformly from the selected group with its existing engine");
     }
     const int beforeBadSettings = settingsCalls;
     const auto mixed = run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}, {"tail", true}}}});
