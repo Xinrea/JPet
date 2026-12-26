@@ -511,6 +511,36 @@ int main() {
       const auto comments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}, {"limit", 10}}, "");
       Check(comments["ok"] == true && comments.dump().size() < 16000 && requested("oid=80433022") && requested("sort=1") &&
         (comments["results"].size() == 10 || comments.contains("notice")), "comments resolve aid and stay within the result budget");
+      Check(comments["page"] == 1 && comments["total"] == 30 && comments["has_more"] == true,
+        "server-paged comments report the API total and has_more");
+      const auto lastComments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}, {"page", 3}, {"limit", 10}}, "");
+      Check(lastComments["page"] == 3 && lastComments["total"] == 30 && lastComments["has_more"] == false && requested("pn=3"),
+        "comments compute has_more from page * limit against the API total");
+      routes[api + "/x/v2/reply"] = ok({{"code", 0}, {"data", {{"replies", replies}, {"page", {{}}}}}});
+      const auto untotaledComments = bili({{"action", "video_comments"}, {"video", "BV1GJ411x7h7"}}, "");
+      Check(untotaledComments["ok"] == true && untotaledComments["page"] == 1 && !untotaledComments.contains("total") &&
+        !untotaledComments.contains("has_more"), "comments without an API total keep only page");
+
+      routes[api + "/x/space/arc/list"] = ok({{"code", 0}, {"data", {{"archives", videos},
+        {"page", {{"count", 11}, {"pn", 2}, {"ps", 5}}}}}});
+      urls.clear();
+      const auto uploads = bili({{"action", "user_videos"}, {"mid", 9}, {"page", 2}, {"limit", 5}}, "");
+      Check(uploads["results"].size() == 3 && uploads["results"][0]["title"] == "视频0" && uploads["page"] == 2 &&
+        uploads["total"] == 11 && uploads["has_more"] == true && requested("mid=9") && requested("pn=2") && requested("ps=5"),
+        "server-paged uploads report page, total and has_more from data.page.count");
+      const auto lastUploads = bili({{"action", "user_videos"}, {"mid", 9}, {"page", 3}, {"limit", 5}}, "");
+      Check(lastUploads["page"] == 3 && lastUploads["total"] == 11 && lastUploads["has_more"] == false,
+        "uploads past the last full page have no more results");
+      for (const auto& pageInfo : {json(), json::object(), json{{"count", "11"}}, json{{"count", 11.5}}}) {
+        auto data = json{{"archives", videos}};
+        if (!pageInfo.is_null()) data["page"] = pageInfo;
+        routes[api + "/x/space/arc/list"] = ok({{"code", 0}, {"data", data}});
+        urls.clear();
+        const auto untotaled = bili({{"action", "user_videos"}, {"mid", 9}}, "");
+        Check(untotaled["ok"] == true && untotaled["results"].size() == 3 && untotaled["page"] == 1 &&
+          !untotaled.contains("total") && !untotaled.contains("has_more") && requested("mid=9") && requested("pn=1") &&
+          requested("ps=5"), "uploads with a missing page, missing total or non-integer total keep only page");
+      }
 
       routes[live + "/room/v1/Room/room_init"] = ok({{"code", 0}, {"data", {{"room_id", 1024}, {"uid", 2}}}});
       routes[live + "/room/v1/Room/get_status_info_by_uids"] = ok({{"code", 0}, {"data", {{"2", {{"room_id", 1024}, {"uid", 2}, {"uname", "碧诗"},
@@ -577,6 +607,13 @@ int main() {
       urls.clear();
       Check(bili({{"action", "favorites"}})["results"][0] == json{{"folder_id", 5542}, {"title", "默认收藏夹"}, {"count", 8}} && requested("up_mid=42"),
         "favorites list the JPet account's folders");
+
+      routes[api + "/x/relation/followings"] = ok({{"code", 0}, {"data", {{"list", {{{"mid", 7}, {"uname", "关注"}}}}, {"total", 6}}}});
+      urls.clear();
+      const auto followings = bili({{"action", "followings"}, {"page", 2}, {"limit", 5}});
+      Check(followings["results"].size() == 1 && followings["results"][0]["name"] == "关注" && followings["page"] == 2 &&
+        followings["total"] == 6 && followings["has_more"] == false && requested("vmid=42") && requested("pn=2") && requested("ps=5"),
+        "server-paged followings report page, total and has_more from data.total");
 
       routes[api + "/x/msgfeed/unread"] = ok({{"code", 0}, {"data", {{"reply", 2}, {"at", 1}, {"like", 0}, {"sys_msg", 3}, {"up", 0}}}});
       routes["https://api.vc.bilibili.com/"] = {{}, 412, ""};
