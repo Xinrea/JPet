@@ -10,6 +10,7 @@
 namespace GameRules {
 namespace {
 constexpr int64_t Max = 99'999'999;
+constexpr size_t HistoryLimit = 10;
 const std::map<std::string, int64_t> DefaultAttributes = {
     {"speed", 2}, {"endurance", 1}, {"strength", 1}, {"will", 3}, {"intellect", 4}, {"exp", 0}, {"buycnt", 0}};
 
@@ -177,7 +178,7 @@ void Settle(State& state, const TaskDefinition& task, bool success, bool queued,
   record["end_time"] = now / 1000;
   if (!success) record.erase("special");
   state.history.insert(state.history.begin(), record);
-  if (state.history.size() > 10) state.history.erase(state.history.begin() + 10, state.history.end());
+  if (state.history.size() > HistoryLimit) state.history.erase(state.history.begin() + HistoryLimit, state.history.end());
   Observe(state, now);
 }
 
@@ -199,6 +200,22 @@ void ReadAttributes(State& state, const Json& attributes) {
 }
 void ReadAchievements(State& state, const Json& achievements) {
   state.achievements = achievements.is_object() ? Achievements::Parse(achievements.dump()) : Achievements::EmptyState();
+}
+void ReadHistory(State& state, const Json& history, bool inferAchievements = false) {
+  if (!history.is_array()) return;
+  // Newly settled rewards take priority, but don't shrink the evidence window for old saves.
+  size_t imported = 0;
+  for (const auto& record : history) {
+    if (imported == HistoryLimit) break;
+    if (!record.is_object()) continue;
+    ++imported;
+    if (state.history.size() < HistoryLimit) state.history.push_back(record);
+    if (!inferAchievements) continue;
+    const auto id = Number(Field(record, "id"));
+    if (!FindTask(static_cast<int>(id))) continue;
+    if (Field(record, "success") == true) Achievements::Increment(state.achievements, "task." + std::to_string(id));
+    else Achievements::Increment(state.achievements, "failures");
+  }
 }
 // Adds a queue entry unless the task is unknown, finished or a duplicate one-off.
 void Enqueue(State& state, int id, int64_t entryId = 0) {
@@ -295,16 +312,8 @@ State Create(const Json& legacy, int64_t nowMs) {
   // Keep tasks queued under the old star-based limit; new slots require upgrades.
   for (size_t i = 0; i < queue.size() && i < static_cast<size_t>(BaseQueueCapacity + state.stars); ++i)
     Enqueue(state, static_cast<int>(Number(Field(queue[i], "task_id"))));
-  auto history = Objects(Field(legacy, "history"));
-  if (history.size() > 10) history.erase(history.begin() + 10, history.end());
-  for (const auto& record : history) if (state.history.size() < 10) state.history.push_back(record);
+  ReadHistory(state, Field(legacy, "history"), !hasAchievements);
   if (!hasAchievements) {
-    for (const auto& record : history) {
-      const auto id = Number(Field(record, "id"));
-      if (!FindTask(static_cast<int>(id))) continue;
-      if (Field(record, "success") == true) Achievements::Increment(state.achievements, "task." + std::to_string(id));
-      else Achievements::Increment(state.achievements, "failures");
-    }
     auto& metrics = state.achievements["metrics"];
     for (const auto id : completed) {
       const auto key = "task." + std::to_string(id);
@@ -346,7 +355,7 @@ State FromCloudSnapshot(const Json& snapshot, int64_t nowMs) {
   }
   for (const auto& entry : Objects(Field(tasks, "queue")))
     Enqueue(state, static_cast<int>(Number(Field(entry, "id"))), Number(Field(entry, "entry_id"), 0, INT64_MAX / 2));
-  for (const auto& record : Objects(Field(tasks, "history"))) if (state.history.size() < 10) state.history.push_back(record);
+  ReadHistory(state, Field(tasks, "history"));
   Observe(state, nowMs);
   return state;
 }
@@ -389,7 +398,7 @@ State Load(const Json& saved) {
   }
   for (const auto& entry : Objects(Field(saved, "queue")))
     Enqueue(state, static_cast<int>(Number(Field(entry, "task_id"))), Number(Field(entry, "entry_id"), 0, INT64_MAX / 2));
-  for (const auto& record : Objects(Field(saved, "history"))) if (state.history.size() < 10) state.history.push_back(record);
+  ReadHistory(state, Field(saved, "history"));
   return state;
 }
 

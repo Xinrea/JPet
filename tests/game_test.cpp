@@ -268,6 +268,32 @@ int main() {
           "imports old progress and settles an unclaimed reward once");
   }
   {
+    Json expected = Json::array({Json{{"id", 99}, {"title", "unknown"}}});
+    for (int id = 1; id <= 9; ++id) expected.push_back({{"id", id}, {"success", true}});
+    auto history = expected;
+    history.insert(history.begin() + 1, nullptr);
+    history.push_back({{"id", 10}, {"success", true}});
+    Game game;
+    game.state = Load({{"version", 1}, {"history", history}});
+    Check(game.state.history == expected && FromCloudSnapshot({{"tasks", {{"history", history}}}}, Epoch).history == expected &&
+          Create({{"history", history}}, Epoch).history == expected, "imports keep the first ten objects in order, including unknown tasks");
+    game.Do({{"type", "task.start"}, {"id", 1}});
+    game.Run(game.state.current->durationMs);
+    Check(game.state.history.size() == 10 && game.state.history.front()["id"] == 1 &&
+          game.state.history[1] == expected.front() && game.state.history.back() == expected[8],
+          "settlement prepends the newest record and drops only the oldest");
+
+    const auto legacy = Create({{"tasks", {{{"id", 2}, {"status", 2}, {"success", true}}}}, {"history", history}}, Epoch);
+    Check(legacy.history.size() == 10 && legacy.history.front()["id"] == 2 && legacy.history[1] == expected.front() &&
+          legacy.history.back() == expected[8], "unclaimed rewards take priority over imported history");
+    const auto& metrics = legacy.achievements["metrics"];
+    Check(metrics["successes"] == 10 && metrics["task.2"] == 2 && metrics["task.9"] == 1 && !metrics.contains("task.10"),
+          "legacy counters include the displaced tenth object but not the eleventh");
+    const auto counted = Create({{"history", history}, {"achievements", {{"metrics", {{"task.2", 42}}}}}}, Epoch);
+    Check(counted.achievements["metrics"]["task.2"] == 42, "existing counters are not inferred again from history");
+    Check(Load({{"version", 1}, {"history", {{"record", expected.front()}}}}).history.empty(), "ignores non-array history");
+  }
+  {
     auto game = Trained();
     game.state.stars = 1;
     game.Do({{"type", "queue.upgrade"}});
