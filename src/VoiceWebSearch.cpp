@@ -30,39 +30,6 @@ void AppendCodepoint(std::string& out, unsigned cp) {
   if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp == 0) cp = 0xfffd;
   WebText::AppendUtf8(out, cp);
 }
-// Decode once, not repeatedly: &amp;lt; denotes literal "&lt;", not a tag.
-std::string Entities(std::string_view s) {
-  std::string out;
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (s[i] != '&') { out += s[i]; continue; }
-    auto end = i + 1;
-    while (end < s.size() && end - i <= 32 && s[end] != ';') ++end;
-    if (end == s.size() || end - i > 32) { out += '&'; continue; }
-    const auto entity = s.substr(i + 1, end - i - 1);
-    unsigned cp = 0;
-    bool decoded = false;
-    if (!entity.empty() && entity[0] == '#') {
-      size_t pos = 1;
-      const unsigned base = pos < entity.size() && (entity[pos] == 'x' || entity[pos] == 'X') ? (++pos, 16) : 10;
-      decoded = pos < entity.size();
-      for (; decoded && pos < entity.size(); ++pos) {
-        const int digit = WebText::Hex(entity[pos]);
-        if (digit < 0 || static_cast<unsigned>(digit) >= base || cp > (0x10ffffu - digit) / base) decoded = false;
-        else cp = cp * base + digit;
-      }
-    } else {
-      static const std::pair<std::string_view, unsigned> named[] = {
-        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 160},
-        {"ndash", 0x2013}, {"mdash", 0x2014}, {"hellip", 0x2026}, {"lsquo", 0x2018},
-        {"rsquo", 0x2019}, {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"copy", 169}, {"reg", 174}
-      };
-      for (const auto& pair : named) if (entity == pair.first) { cp = pair.second; decoded = true; break; }
-    }
-    if (decoded) { AppendCodepoint(out, cp); i = end; }
-    else out += '&';
-  }
-  return out;
-}
 bool Token(std::string_view list, std::string_view token) {
   size_t i = 0;
   while (i < list.size()) {
@@ -150,7 +117,7 @@ bool Scan(const std::string& html, std::vector<Node>& nodes) {
         } else {
           while (pos < end && !Space(html[pos])) ++pos;
         }
-        value = Entities(std::string_view(html).substr(valueStart, pos - valueStart));
+        value = WebText::DecodeEntities(std::string_view(html).substr(valueStart, pos - valueStart), AppendCodepoint);
         if (delimiter) ++pos;
       }
       if (key == "class") node.classes = std::move(value);
@@ -198,7 +165,7 @@ bool Ad(const Node& node) {
 void TextParts(const std::vector<Node>& nodes, size_t index, std::string& out, size_t cap) {
   const auto& node = nodes[index];
   if (out.size() >= cap || Token("script style textarea", node.name)) return;
-  if (node.name == "#text") { out += Entities(node.text.substr(0, cap - out.size())); return; }
+  if (node.name == "#text") { out += WebText::DecodeEntities(node.text.substr(0, cap - out.size()), AppendCodepoint); return; }
   const bool block = Token("div p br h1 h2 h3 li", node.name);
   if (block) out += ' ';
   for (auto i = index + 1; i < node.end && out.size() < cap; i = nodes[i].end) TextParts(nodes, i, out, cap);

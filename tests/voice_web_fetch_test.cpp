@@ -41,7 +41,15 @@ int main() {
     Check(result["content"] == "\"quoted\" 'single' & <literal> &lt; 😀 one two — – … © &unknown;", "single-pass entity decoding");
     result = Html("<p>&#0; &#xD800; &#x110000; &#999999999999999999999; &#xzz;</p>");
     Success(result);
-    Check(result["content"].get<std::string>().find("�") != std::string::npos, "invalid numeric codepoints replaced");
+    Check(result["content"] == "� � &#x110000; &#999999999999999999999; &#xzz;", "invalid numeric codepoints replaced or kept literal");
+    result = Html("<p>&#1;A&#127;B&#0;C</p>");
+    Success(result);
+    Check(result["content"] == "�A�B�C", "control entities replaced in fetched text");
+    const std::string maxEntity = "&#" + std::string(28, '0') + "65;";
+    const std::string overEntity = "&#" + std::string(29, '0') + "65;";
+    result = Html("<p>" + maxEntity + " " + overEntity + "</p>");
+    Success(result);
+    Check(result["content"] == "A " + overEntity, "entity reference length boundary");
     result = Html("<head><title>Implicit head end</title><body><p>Visible paragraph");
     Success(result);
     Check(result["content"] == "Visible paragraph", "optional HTML end tags tolerated");

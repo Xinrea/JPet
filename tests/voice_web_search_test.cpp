@@ -52,6 +52,16 @@ int main() {
     Check(result["results"][0]["snippet"] == "one two three fourfive six — seven", "whitespace and nested inline text");
     Check(result["results"][0]["url"] == "https://example.com/?a=1&b=2", "href entity decoding");
 
+    result = Parse("<h2><a class='result__a' href='https://example.com'>"
+      "&#0; &#xD800; &#x110000; &#999999999999999999999; &#xzz;</a></h2>"
+      "<div class='result__snippet'>&#1;A&#127;B&#0;C</div>");
+    Check(result["results"][0]["title"] == "� � &#x110000; &#999999999999999999999; &#xzz;", "invalid numeric entities kept literal or replaced");
+    Check(result["results"][0]["snippet"] == "AB�C", "control entities filtered from search text, not replaced");
+    const std::string maxEntity = "&#" + std::string(28, '0') + "65;";
+    const std::string overEntity = "&#" + std::string(29, '0') + "65;";
+    result = Parse(Entry("https://example.com", maxEntity + " " + overEntity));
+    Check(result["results"][0]["title"] == "A " + overEntity, "entity reference length boundary");
+
     result = Parse("<h2><a class='result__a' href='https://one.example'>One</a></h2>"
       "<div class='result__snippet'>First</div><h2><a class='result__a' href='https://two.example'>Two</a></h2>"
       "<div class='result__snippet'>Second</div>");
@@ -74,6 +84,7 @@ int main() {
     for (const auto& url : {"javascript:alert(1)", "data:text/html,unsafe", "file:///tmp/test", "ftp://example.com", "/relative",
          "https://", "http:///example.com", "https://user:pass@example.com", "https://@example.com", "https://exa mple.com/",
          "https://example.com/\\path", "https://example.com/%zz", "https://example.com/%0a", "https://example.com/&#10;",
+         "https://example.com/&#1;", "https://example.com/&#127;",
          "/l/?uddg=javascript%3Aalert(1)", "/l/?uddg=https%3A%2F%2Fexample.com%2F%250A", "/l/?rut=missing",
          "/l/?uddg=https%3A%2F%2Fone.example&amp;uddg=https%3A%2F%2Ftwo.example",
          "/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fl%2F%3Fuddg%3Dx", "https://duckduckgo.com/y.js?ad=1"}) {
