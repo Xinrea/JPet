@@ -301,8 +301,8 @@ def main(gui=False, app=APP, saved_endpoint=None):
             else:
                 assert "microphone_permission" not in voice
             assert set(voice["available_tools"]) == {"get_game_profile", "get_game_clothes", "get_task_catalog", "get_current_task", "get_task_queue", "get_task_history", "get_game_achievements", "get_game_statistics", "game_action", "jpet_settings", "web_search", "web_fetch", "bilibili", "open_url"}  # view_desktop needs a model that reads images
-            # Recognition (SenseVoice) and synthesis (Qwen3-TTS) download as one model set.
-            assert voice["speech_model"]["state"] == "missing" and voice["speech_model"]["total"] > 1_500_000_000
+            # Only SenseVoice is downloadable; synthesis is part of the application.
+            assert voice["speech_model"]["state"] == "missing" and voice["speech_model"]["total"] == 237_431_441
             code, history = request(port, "/api/voice/history")
             assert code == 200 and history == {"list": [], "limit": 200, "error": ""}
             # Typed chat needs a message and the AI service settings; nothing is queued without them.

@@ -1,11 +1,13 @@
 #include "VoiceSynthesis.hpp"
+#include "VoiceZip.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -49,39 +51,59 @@ void Trimmer() {
   Check(quiet.Finish().empty(), "a sentence that never becomes audible plays nothing");
 }
 
-void Frames() {
-  Check(Voice::MaxSynthesisFrames("好呀。") == 40, "short sentences still get a few seconds");
-  Check(Voice::MaxSynthesisFrames("今天天气不错，要不要出去走走？") == 100, "about 0.4 s per character plus two seconds");
-  Check(Voice::MaxSynthesisFrames(std::string(3000, 'a')) == 1024, "the budget is capped");
+void Frontend(const std::string& directory) {
+  Voice::BalancedVoice voice;
+  Check(voice.Load(directory), "load bundled Mandarin profile");
+  using Chunks = std::vector<Voice::BalancedVoice::Tokens>;
+  Check(voice.Encode("你好，轴伊！") == Chunks{{276, 220, 218, 181, 8, 355, 293, 353, 219, 4}},
+        "tokens match the Python voice, including tone change and punctuation");
+  Check(voice.Encode("银行") == Chunks{{353, 250, 218, 175, 10}}, "phrase reading overrides single characters");
+  Check(voice.Encode("调到")[0][0] == voice.Encode("调整")[0][0], "settings use the tiao reading");
+  Check(voice.Encode("音量已经调到，") == voice.Encode("音量已经调到。"), "one ending per segment");
+  Check(voice.Encode("30%") == voice.Encode("百分之三十"), "normalize numbers before pronunciation");
+  Check(voice.Encode("B站") == voice.Encode("比站"), "read Latin abbreviations");
+  Check(voice.Encode("…！😊").empty(), "ignore non-speech");
+  const auto chunks = voice.Encode(std::string(100, 'a'));
+  Check(chunks.size() > 1, "split long input");
+  for (const auto& chunk : chunks) Check(chunk.size() <= 40, "bound the model input");
 }
 
-void Reference(const std::string& bundled) {
-  Voice::VoiceReference voice{{0.5f, -1.25f, 2.0f}, {1, 2, 3, 4, 5, 6}, 2, 3, "你觉得黑色好还是白色好"};
-  const auto path = (std::filesystem::temp_directory_path() / "jpet-voice-test.json").string();
-  std::ofstream(path, std::ios::binary) << Voice::VoiceReferenceJson(voice, "test");
-  Voice::VoiceReference loaded;
+void Synthesis(const std::string& directory) {
+  for (const auto* notice : {"NOTICE.txt", "pypinyin-LICENSE.txt"})
+    Check(std::filesystem::file_size(std::filesystem::u8path(directory) / notice) > 0, "include model notices");
   std::string error;
-  Check(Voice::LoadVoiceReference(path, loaded, error) && error.empty() && loaded.speaker == voice.speaker &&
-        loaded.codes == voice.codes && loaded.codebooks == 2 && loaded.frames == 3 && loaded.text == voice.text,
-        "a voice reference round-trips through JSON");
-  std::ofstream(path, std::ios::binary) << R"({"format":"jpet-voice/1","text":"x","speaker_embedding":"AAAAAA==","codebooks":2,"frames":3,"codes":"AAAA"})";
-  Check(!Voice::LoadVoiceReference(path, loaded, error) && !error.empty(), "codes must match codebooks x frames");
-  Check(!Voice::LoadVoiceReference(path + ".missing", loaded, error), "a missing file is reported");
-  std::filesystem::remove(path);
-
-  Check(Voice::LoadVoiceReference(bundled, loaded, error), "the bundled voice loads");
-  Check(loaded.speaker.size() == 1024 && loaded.codebooks == 16 && loaded.frames > 50 && !loaded.text.empty(),
-        "the bundled voice matches Qwen3-TTS 0.6B (1024-wide speaker embedding, 16 codebooks)");
+  Check(!Voice::LocalSynthesisAvailable(directory + ".missing", error) && !error.empty(), "report missing assets");
+  if (!Voice::LocalSynthesisAvailable(directory, error)) throw std::runtime_error(error);
+  auto synth = Voice::MakeLocalSynthesizer(directory, {});
+  synth->Speak(1, "取消。");
+  synth->Cancel();
+  synth->Speak(2, "好呀。");
+  size_t samples = 0;
+  using namespace std::chrono;
+  const auto deadline = steady_clock::now() + seconds(60);
+  while (steady_clock::now() < deadline) {
+    for (const auto& out : synth->Poll()) {
+      Check(out.id == 2, "cancelled jobs must not produce audio or completion");
+      if (!out.error.empty()) throw std::runtime_error(out.error);
+      samples += Samples(out.pcm);
+      if (out.done) {
+        Check(samples > 2400 && samples <= 90 * 256, "one short voiced reply, without reference audio");
+        return;
+      }
+    }
+    std::this_thread::sleep_for(milliseconds(10));
+  }
+  throw std::runtime_error("synthesis timed out");
 }
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    if (argc != 2) throw std::runtime_error("usage: voice_synthesis_test <resources/models/joi-voice.json>");
+    if (argc != 2) throw std::runtime_error("usage: voice_synthesis_test <model dir>");
     Trimmer();
-    Frames();
-    Reference(argv[1]);
-    std::cout << "PASS voice synthesis helpers\n";
+    Frontend(argv[1]);
+    Synthesis(argv[1]);
+    std::cout << "PASS bundled voice synthesis\n";
   } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';
     return 1;

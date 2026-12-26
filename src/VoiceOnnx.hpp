@@ -18,7 +18,7 @@ class OnnxModel {
     const int64_t* ints = nullptr;
   };
   // Returns null and sets error when the runtime or the model cannot be loaded.
-  static std::unique_ptr<OnnxModel> Load(const std::string& path, std::string& error);
+  static std::unique_ptr<OnnxModel> Load(const std::string& path, std::string& error, int threads = 1);
   ~OnnxModel();
   // Runs once; outputs are returned as float tensors in model output order.
   bool Run(const std::vector<Input>& inputs, std::vector<std::vector<float>>& outputs, std::string& error);

@@ -64,7 +64,6 @@ find_package(unofficial-sherpa-onnx-bin CONFIG REQUIRED)
 if(NOT SHERPA_ONNX_BIN_JPET_HOTWORDS_VERSION STREQUAL "1")
   message(FATAL_ERROR "JPet requires the patched sherpa-onnx hotword runtime. Re-run vcpkg install with build-scripts/ports as an overlay; an old prebuilt port is installed.")
 endif()
-find_package(unofficial-qwentts CONFIG REQUIRED)
 find_path(TOMLPLUSPLUS_INCLUDE_DIR toml++/toml.hpp REQUIRED)
 if(WIN32)
   find_package(unofficial-wintoast CONFIG REQUIRED)
@@ -242,7 +241,6 @@ target_link_libraries(${APP_NAME}
   Threads::Threads
   OpenGL::GL
   unofficial::sherpa-onnx-bin::headers
-  unofficial::qwentts::headers
   ${CMAKE_DL_LIBS}
 )
 
@@ -273,17 +271,16 @@ if(MSVC)
     debug -NODEFAULTLIB:libcmtd.lib optimized -NODEFAULTLIB:libcmt.lib)
 endif()
 
-# sherpa-onnx, ONNX Runtime and qwentts are loaded at run time (src/VoiceOnnx.cpp,
-# src/VoiceSpeech.cpp, src/VoiceSynthesis.cpp); ship them with the app.
+# Speech recognition, turn detection and synthesis share ONNX Runtime.
 if(APPLE)
   add_custom_command(TARGET ${APP_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${APP_NAME}>/Frameworks"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_ONNX_BIN_RUNTIMES} ${QWENTTS_RUNTIMES}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_ONNX_BIN_RUNTIMES}
       "$<TARGET_BUNDLE_CONTENT_DIR:${APP_NAME}>/Frameworks"
     VERBATIM)
 else()
   add_custom_command(TARGET ${APP_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_ONNX_BIN_RUNTIMES} ${QWENTTS_RUNTIMES} "$<TARGET_FILE_DIR:${APP_NAME}>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_ONNX_BIN_RUNTIMES} "$<TARGET_FILE_DIR:${APP_NAME}>"
     VERBATIM)
 endif()
 
@@ -454,25 +451,24 @@ if(JPET_BUILD_VOICE_TESTS)
   jpet_add_voice_executable(voice_cascade_test tests/voice_cascade_test.cpp src/VoiceCascade.cpp src/VoiceLlm.cpp
     src/VoiceText.cpp src/VoiceTurn.cpp src/VoiceOnnx.cpp src/VoiceCommon.cpp)
   target_link_libraries(voice_cascade_test PRIVATE nlohmann_json::nlohmann_json Threads::Threads cpr::cpr
-    unofficial::sherpa-onnx-bin::headers unofficial::qwentts::headers ${CMAKE_DL_LIBS})
+    unofficial::sherpa-onnx-bin::headers ${CMAKE_DL_LIBS})
   add_test(NAME voice_cascade COMMAND voice_cascade_test)
 
   jpet_add_voice_executable(voice_chat_metadata_test tests/voice_chat_metadata_test.cpp src/VoiceLlm.cpp)
   target_link_libraries(voice_chat_metadata_test PRIVATE nlohmann_json::nlohmann_json Threads::Threads cpr::cpr)
   add_test(NAME voice_chat_metadata COMMAND voice_chat_metadata_test)
 
-  jpet_add_voice_executable(voice_synthesis_test tests/voice_synthesis_test.cpp src/VoiceSynthesis.cpp src/VoiceOnnx.cpp
-    src/VoiceCommon.cpp src/VoiceText.cpp)
+  set(SYNTHESIS_SOURCES src/VoiceSynthesis.cpp src/VoiceZip.cpp src/VoiceOnnx.cpp src/VoiceCommon.cpp src/VoiceText.cpp)
+  jpet_add_voice_executable(voice_synthesis_test tests/voice_synthesis_test.cpp ${SYNTHESIS_SOURCES})
+  add_dependencies(voice_synthesis_test ${APP_NAME}_resource_models)
   target_link_libraries(voice_synthesis_test PRIVATE nlohmann_json::nlohmann_json Threads::Threads
-    unofficial::sherpa-onnx-bin::headers unofficial::qwentts::headers ${CMAKE_DL_LIBS})
-  add_test(NAME voice_synthesis COMMAND voice_synthesis_test "${RES_PATH}/models/joi-voice.json")
+    unofficial::sherpa-onnx-bin::headers ${CMAKE_DL_LIBS})
+  add_test(NAME voice_synthesis COMMAND voice_synthesis_test "${APP_RESOURCES}/models/zipvoice-distill-vocos-joi")
+  set_tests_properties(voice_synthesis PROPERTIES ENVIRONMENT "JPET_ONNXRUNTIME_PATH=${SHERPA_ONNX_BIN_ONNXRUNTIME}")
 
-  # Opt-in tool: needs the downloaded synthesis model, so it is not a CTest test.
-  # Run with JPET_QWENTTS_PATH set to the qwentts library (QWENTTS_LIBRARY).
-  jpet_add_voice_executable(voice_synthesis_probe tests/voice_synthesis_probe.cpp src/VoiceSynthesis.cpp src/VoiceModels.cpp
-    src/VoiceOnnx.cpp src/VoiceCommon.cpp src/VoiceText.cpp)
-  target_link_libraries(voice_synthesis_probe PRIVATE nlohmann_json::nlohmann_json Threads::Threads cpr::cpr OpenSSL::Crypto
-    unofficial::sherpa-onnx-bin::headers unofficial::qwentts::headers ${CMAKE_DL_LIBS})
+  jpet_add_voice_executable(voice_synthesis_probe tests/voice_synthesis_probe.cpp ${SYNTHESIS_SOURCES})
+  target_link_libraries(voice_synthesis_probe PRIVATE nlohmann_json::nlohmann_json Threads::Threads
+    unofficial::sherpa-onnx-bin::headers ${CMAKE_DL_LIBS})
 
   jpet_add_voice_executable(voice_models_test tests/voice_models_test.cpp src/VoiceModels.cpp)
   target_link_libraries(voice_models_test PRIVATE nlohmann_json::nlohmann_json cpr::cpr httplib::httplib OpenSSL::Crypto Threads::Threads)

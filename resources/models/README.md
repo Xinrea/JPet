@@ -23,10 +23,10 @@ SHA-256：
 
 ## 轴伊的声音
 
-`joi-voice.json` 是本机语音合成（Qwen3-TTS 12Hz 0.6B Base）上下文克隆用的音色，已获授权随 JPet 分发：
+`zipvoice-distill-vocos-joi/` 是获授权随 JPet 分发的第七版均衡音色，使用轴伊 2026-09 录音素材。
+ZipVoice-Distill 预训练权重限非商业使用，详见[来源、修改和许可](zipvoice-distill-vocos-joi/NOTICE.txt)。
 
-- 来源：轴伊舰长礼物 2026-09（`202609.mp3`）258.76–266.94 s 的一段朗读，单声道 24 kHz，峰值归一到 0.5。
-- 内容：该段录音的说话人向量（1024 维 float32）、16 × 102 的编码（int32），以及该段文字；不包含原始录音。
-- 生成：`voice_synthesis_probe reference <合成模型目录> <录音.wav> <文字> <来源说明> joi-voice.json`，
-  模型为 `qwen-talker-0.6b-base-Q8_0.gguf` 与 `qwen-tokenizer-12hz-Q8_0.gguf`。更换模型版本时需要重新生成。
+- `text_encoder_int8.onnx`、`decoder.onnx`、`vocos.onnx` 和同目录的 `.data` 权重分片必须一起安装，不可改名。
+- `voice.json` 含中文发音表、参考片段的音素和声学特征、引导强度；不含原始录音，但特征仍保留音色和语音内容。
+- [离线导出说明](../../doc/joi-tts.md)；正常构建直接复制本目录，不需要训练环境。
 

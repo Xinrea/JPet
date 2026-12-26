@@ -4,7 +4,7 @@
 ![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/Xinrea/JPet/release-build.yml)
 ![GitHub last commit](https://img.shields.io/github/last-commit/Xinrea/JPet)
 
-让轴伊 Joi 陪你度过桌面上的每一天。JPet 是一款基于 Live2D 的桌面宠物，支持桌面互动、养成任务、衣装搭配和千问实时语音对话，运行于 Windows x64 和 macOS Apple Silicon。
+让轴伊 Joi 陪你度过桌面上的每一天。JPet 是一款基于 Live2D 的桌面宠物，支持桌面互动、养成任务、衣装搭配和实时语音对话，运行于 Windows x64 和 macOS Apple Silicon。
 
 [下载发行版](https://github.com/Xinrea/JPet/releases) · [项目网站](https://pet.vjoi.cn) · [语音使用指南](doc/voice-chat.md) · [开发与发布说明](doc/development.md)
 
@@ -51,9 +51,9 @@ macOS 发布包采用 ad-hoc 签名，未进行 Apple Developer ID 签名和公�
 
 ### 语音对话
 
-在「对话 → 语音对话设置」下载本机语音模型（约 1.5 GB），选择大模型服务（DeepSeek、OpenRouter 或 OpenAI 兼容的第三方接口）并填写 API Key、选择模型；
+在「对话 → 语音对话设置」选择大模型服务（DeepSeek、OpenRouter 或 OpenAI 兼容的第三方接口）并填写 API Key、选择模型；
 模型支持图片输入时，轴伊可以直接查看桌面截图。
-你的语音在本机识别，轴伊的声音也在本机合成（Qwen3-TTS，克隆自轴伊本人的声音）。
+轴伊的声音已内置，文字回复可直接在本机朗读。使用麦克风时再下载约 237 MB 的 SenseVoice 识别模型，语音识别也在本机完成。
 Mac 默认按 **Option**、Windows 默认按 **Ctrl** 开启麦克风，再按一次关闭；开启后可连续多轮对话，说话可打断回复。也可以在语音设置中改为按住说话、松开回复（按住超过 200 ms 才生效，避免误触），快捷键可以重新录制，例如右侧修饰键或组合键。
 首次使用需允许麦克风权限，查看桌面还需要录屏权限。
 
@@ -94,7 +94,7 @@ cd JPet
 
 ### Windows · x64
 
-准备 Visual Studio 2022 的 C++ 桌面开发组件、Windows SDK、CMake 3.27+、Node.js 22+、vcpkg 和 Vulkan SDK（与 CI 相同的 1.4.328.1，并设置 `VULKAN_SDK`）。
+准备 Visual Studio 2022 的 C++ 桌面开发组件、Windows SDK、CMake 3.27+、Node.js 22+ 和 vcpkg。
 在仓库根目录的 PowerShell 中执行，按本机位置修改 `$vcpkgDir`：
 
 ```powershell
@@ -130,5 +130,6 @@ cmake --build build/windows-x64 --config Release --parallel
 
 项目代码采用 [MIT License](LICENSE)；Live2D 组件与 Core 分别适用以下许可，模型和第三方组件不由项目 MIT 许可授权：
 
+- 内置语音：ZipVoice-Distill 预训练权重为 CC BY-NC，仅限非商业使用。轴伊音色获授权随 JPet 分发，[来源、修改及许可说明](resources/models/zipvoice-distill-vocos-joi/NOTICE.txt)随包提供。
 - Cubism Components：[Live2D Open Software License](https://www.live2d.com/eula/live2d-open-software-license-agreement_en.html)（[日文](https://www.live2d.com/eula/live2d-open-software-license-agreement_jp.html)）。
 - Cubism Core：[Live2D Proprietary Software License](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html)（[日文](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_jp.html)）。

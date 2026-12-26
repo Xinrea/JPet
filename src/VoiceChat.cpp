@@ -81,40 +81,28 @@ void VoiceChat::SubmitTools(const std::vector<Voice::ToolCall>& calls) {
   lastActivity_ = Clock::now();
 }
 
-std::vector<Voice::SpeechModelStore*> VoiceChat::ModelStores() {
+Voice::SpeechModelStore& VoiceChat::RecognitionModel() {
   std::call_once(modelStoreOnce_, [this] {
-    const auto models = LAppPal::WStringToString(LAppDefine::documentPath) + "/models/";
-    recognitionModel_ = std::make_unique<Voice::SpeechModelStore>(models + "sensevoice-int8-2025-09-09",
+    recognitionModel_ = std::make_unique<Voice::SpeechModelStore>(Profile() + "/models/sensevoice-int8-2025-09-09",
         Voice::SpeechModelStore::DefaultMirrors());
-    synthesisModel_ = std::make_unique<Voice::SpeechModelStore>(models + "qwen3-tts-0.6b-base-q8_0",
-        Voice::SpeechModelStore::SynthesisMirrors(), Voice::SpeechModelStore::SynthesisFiles());
   });
-  return {recognitionModel_.get(), synthesisModel_.get()};
-}
-
-bool VoiceChat::SpeechModelsInstalled() {
-  const auto stores = ModelStores();
-  return std::all_of(stores.begin(), stores.end(), [](auto* store) { return !store->Installed().empty(); });
+  return *recognitionModel_;
 }
 
 nlohmann::json VoiceChat::SpeechModelStatus() {
-  std::vector<nlohmann::json> statuses;
-  for (auto* store : ModelStores()) statuses.push_back(store->Status());
-  return Voice::SpeechModelStore::Combine(statuses);
+  return RecognitionModel().Status();
 }
 
 bool VoiceChat::SpeechModelAction(const std::string& action, std::string& error) {
-  const auto stores = ModelStores();
-  if (action == "download") for (auto* store : stores) store->Download();
-  else if (action == "cancel") for (auto* store : stores) store->Cancel();
+  auto& store = RecognitionModel();
+  if (action == "download") store.Download();
+  else if (action == "cancel") store.Cancel();
   else if (action == "remove") {
     if (connected_ && voice_) { error = "请先结束语音对话再删除模型"; return false; }
     std::lock_guard<std::mutex> lock(recognizerMutex_);
     localRecognizer_.reset();
     recognizerError_.clear();
-    bool removed = true;
-    for (auto* store : stores) removed = store->Remove(error) && removed;
-    return removed;
+    return store.Remove(error);
   } else { error = "未知的模型操作"; return false; }
   return true;
 }
@@ -156,19 +144,11 @@ nlohmann::json VoiceChat::ChatModels(const nlohmann::json& request, std::string&
 }
 
 bool VoiceChat::StartPipeline(Voice::CascadeConfig config, nlohmann::json tools, bool voice) {
-  std::string modelDirectory, synthesisDirectory;
-  Voice::VoiceReference reference;
+  const auto directory = LAppPal::WStringToString(LAppDefine::execPath) + "resources/models/";
+  const auto synthesisDirectory = directory + "zipvoice-distill-vocos-joi";
   if (voice) {
-    const auto stores = ModelStores();
-    modelDirectory = stores[0]->Installed();
-    synthesisDirectory = stores[1]->Installed();
-    if (modelDirectory.empty() || synthesisDirectory.empty()) {
-      SetState("error", "本机语音模型尚未下载，请在对话 → 语音对话设置中下载");
-      return false;
-    }
     std::string synthesisError;
-    if (!Voice::LocalSynthesisAvailable(synthesisError) || !Voice::LoadVoiceReference(
-            LAppPal::WStringToString(LAppDefine::execPath) + "resources/models/joi-voice.json", reference, synthesisError)) {
+    if (!Voice::LocalSynthesisAvailable(synthesisDirectory, synthesisError)) {
       SetState("error", synthesisError);
       return false;
     }
@@ -178,7 +158,6 @@ bool VoiceChat::StartPipeline(Voice::CascadeConfig config, nlohmann::json tools,
   // works as push-to-talk (press to speak, press or release to send).
   std::unique_ptr<Voice::TurnAnalyzer> analyzer;
   if (voice && !vad_ && turnModelError_.empty()) {
-    const auto directory = LAppPal::WStringToString(LAppDefine::execPath) + "resources/models/";
     auto vadModel = Voice::OnnxModel::Load(directory + "silero_vad.onnx", turnModelError_);
     auto turnModel = vadModel ? Voice::OnnxModel::Load(directory + "smart-turn-v3.2-cpu.onnx", turnModelError_) : nullptr;
     if (vadModel && turnModel) {
@@ -195,9 +174,7 @@ bool VoiceChat::StartPipeline(Voice::CascadeConfig config, nlohmann::json tools,
   // The synthesis model starts loading now, while the user is still speaking.
   std::unique_ptr<Voice::Synthesizer> synthesizer;
   if (voice) {
-    const auto& files = Voice::SpeechModelStore::SynthesisFiles();
-    synthesizer = Voice::MakeLocalSynthesizer(
-        {synthesisDirectory + "/" + files[0].name, synthesisDirectory + "/" + files[1].name}, std::move(reference),
+    synthesizer = Voice::MakeLocalSynthesizer(synthesisDirectory,
         [](const std::string& line) { LAppPal::PrintLog("%s", line.c_str()); });
   }
   Voice::Pipeline::Callbacks callbacks{
@@ -217,12 +194,12 @@ bool VoiceChat::StartPipeline(Voice::CascadeConfig config, nlohmann::json tools,
     [](const std::string& line) { LAppPal::PrintLog("%s", line.c_str()); }};
   pipeline_ = std::make_unique<Voice::Pipeline>(std::move(config), std::move(callbacks), std::move(tools),
       std::move(analyzer), std::make_unique<Voice::ChatClient>(), std::move(synthesizer),
-      [this, modelDirectory](const std::string& pcm) {
+      [this, directory](const std::string& pcm) {
     std::lock_guard<std::mutex> lock(recognizerMutex_);
     if (!localRecognizer_ && recognizerError_.empty()) {
       const auto start = Clock::now();
-      const auto hotwords = LAppPal::WStringToString(LAppDefine::execPath) + "resources/models/sensevoice-hotwords.txt";
-      localRecognizer_ = Voice::LocalRecognizer::Load(modelDirectory, hotwords, recognizerError_);
+      localRecognizer_ = Voice::LocalRecognizer::Load(RecognitionModel().Installed(),
+          directory + "sensevoice-hotwords.txt", recognizerError_);
       LAppPal::PrintLog("[Voice] Local recognizer load ok=%d ms=%lld", localRecognizer_ ? 1 : 0,
           static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()));
     }
@@ -356,6 +333,13 @@ void VoiceChat::Begin() {
   const auto preRoll = std::move(pendingAudio_);
   pendingAudio_.clear();
   pendingCapture_ = false;
+  // A pipeline started by a spoken text reply need not have a recognizer yet.
+  if (RecognitionModel().Installed().empty()) {
+    if (prepared) platform_->StopCapture();
+    SetState("error", "语音识别模型尚未下载，请在对话 → 语音对话设置中下载");
+    shortcut_.BlockUntilRelease();
+    return;
+  }
   if (!Connect(true)) {
     if (prepared) platform_->StopCapture();
     shortcut_.BlockUntilRelease();
@@ -492,9 +476,8 @@ void VoiceChat::Tick(GLFWwindow* window) {
     texts.swap(texts_);
   }
   for (const auto& message : texts) {
-    // Without the local speech models a spoken reply falls back to text, as
-    // does one whose voice pipeline cannot start.
-    bool speak = message.speak && SpeechModelsInstalled() && Connect(true);
+    // Typed replies only need the bundled synthesizer, not the microphone model.
+    bool speak = message.speak && Connect(true);
     if (!speak && !Connect(false)) break;
     LAppPal::PrintLog("[Voice] Text message bytes=%zu speak=%d", message.text.size(), speak ? 1 : 0);
     if (!tools_) tools_ = std::make_unique<Voice::ToolExecutor>(Voice::MakeToolDependencies());
