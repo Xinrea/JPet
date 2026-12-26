@@ -1,9 +1,7 @@
 #pragma once
 
 #ifndef __APPLE__
-#include <wrl.h>
-#include <wil/com.h>
-#include <webview2.h>
+#include "WinWebView.hpp"
 #endif
 
 #include <memory>
@@ -15,8 +13,10 @@
  */
 class CookieWindow {
  public:
+#ifdef __APPLE__
   std::string userAgent;
   std::string cookie;
+#endif
   /**
    * @brief Construct a new GamePanel object
    *
@@ -46,8 +46,9 @@ class CookieWindow {
 
   void Reload();
 
-  // Only use in message proc
+#ifdef __APPLE__
   void doReload();
+#endif
 
   /**
    * @brief Resize the panel
@@ -74,27 +75,13 @@ class CookieWindow {
    */
   bool IsVisible();
 
-#ifdef __APPLE__
  private:
+#ifdef __APPLE__
   struct Impl;
   std::shared_ptr<Impl> _impl;
 #else
-  wil::com_ptr<ICoreWebView2Controller> webviewController;
-
- private:
-  HWND _parent;
-  HWND _window;
-  HINSTANCE _instance;
-  bool _visible;
-
-  wil::com_ptr<ICoreWebView2> webview;
-  wil::com_ptr<ICoreWebView2CookieManager> _cookieManager;
-
-  void WindowProc();
+  struct Snapshot;
+  std::shared_ptr<Snapshot> _snapshot;
+  WinWebView _host;
 #endif
 };
-
-#ifndef __APPLE__
-inline std::string CookieWindow::GetUserAgent() const { return userAgent; }
-inline std::string CookieWindow::GetCookies() const { return cookie; }
-#endif
