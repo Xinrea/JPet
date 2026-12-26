@@ -213,6 +213,12 @@ def main(gui=False, app=APP, saved_endpoint=None):
                             {"chat_provider": "thirdparty", "chat_base_url": "https://user:pw@example.com"},
                             {"chat_provider": "deepseek", "chat_model": "bad model"}]:
                 assert request(port, "/api/config/voice", invalid)[0] == 400, invalid
+            # Even for a built-in service, validate the URL before discarding it.
+            invalid_chat = {"chat_provider": "deepseek", "chat_base_url": "invalid", "chat_vision": 1}
+            for fields, error in [({"input_device": 1, "chat_model": 1}, "请重新选择麦克风和扬声器"),
+                                  ({"chat_model": 1}, "请选择有效的模型"),
+                                  ({}, "接口地址需以 https:// 开头（本机地址可用 http://），且不能包含账号信息")]:
+                assert request(port, "/api/config/voice", {**invalid_chat, **fields}) == (400, {"error": error})
             # Model lists: a known service, a valid endpoint and a key are checked before any request is sent.
             for invalid, error in [({"provider": "bailian"}, "大模型服务"), ({"provider": "deepseek"}, "API Key"),
                                    ({"provider": "deepseek", "api_key": "bad key"}, "API Key"),
@@ -272,8 +278,11 @@ def main(gui=False, app=APP, saved_endpoint=None):
             code, saved = request(port, "/api/config/voice", {"chat_model": "deepseek-chat", "input_mode": "hold"})
             assert code == 200 and saved["chat_provider"] == "deepseek" and saved["chat_model"] == "deepseek-chat"
             assert saved["chat_context_window"] == 32768
-            assert request(port, "/api/config/voice", {"chat_context_window": 65536})[1]["chat_context_window"] == 65536
-            assert request(port, "/api/config/voice", {"chat_provider": "openrouter", "chat_model": "deepseek-chat"})[1]["chat_context_window"] == 32768
+            # The same model id retains vision across services, but not capacity.
+            code, saved = request(port, "/api/config/voice", {"chat_context_window": 65536, "chat_vision": True})
+            assert code == 200 and saved["chat_context_window"] == 65536 and saved["chat_vision"] is True
+            code, saved = request(port, "/api/config/voice", {"chat_provider": "openrouter", "chat_model": " deepseek-chat "})
+            assert code == 200 and saved["chat_context_window"] == 32768 and saved["chat_vision"] is True
             assert request(port, "/api/config/voice", {"chat_provider": "deepseek", "chat_model": "deepseek-chat"})[1]["chat_context_window"] == 32768
             code, model = request(port, "/api/voice/speech-model", {"action": "cancel"})
             assert code == 200 and model["state"] == "missing"

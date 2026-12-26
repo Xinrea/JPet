@@ -70,7 +70,17 @@ int main() {
       json{{"action", "set_shortcut"}, {"direction", "right"}, {"shortcut_type", "settings"}},
       json{{"action", "set_shortcut"}, {"direction", "down"}, {"shortcut_type", "application"}, {"target", "/Applications/JPet.app"}},
       json{{"action", "set_shortcut"}, {"direction", "left"}, {"shortcut_type", "folder"}, {"target", "C:\\Users\\Test"}}
-    }) Check(run("jpet_settings", request)["ok"] == true, "daily settings and local notification/shortcut actions accepted");
+    }) {
+      Check(run("jpet_settings", request)["ok"] == true, "daily settings and local notification/shortcut actions accepted");
+      if (request["action"] == "update") {
+        Check(last == request, "explicit settings update forwards the original patch");
+        const int beforeInference = settingsCalls;
+        auto inferred = request;
+        inferred.erase("section");
+        Check(run("jpet_settings", inferred)["ok"] == true && settingsCalls == beforeInference + 1 && last == request,
+          "omitting the section dispatches the same update for every writable section");
+      }
+    }
     Check(run("jpet_settings", {{"action", "set_shortcut"}, {"direction", "up"}, {"shortcut_type", "website"}, {"target", " HTTPS://example.com/a%2Fb?sig=x%2Fy "}})["ok"] == true &&
       last["target"] == "https://example.com/a%2Fb?sig=x%2Fy", "website shortcuts use the URL validator without rewriting query strings");
     Check(run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}}}})["ok"] == true && last["section"] == "audio" &&
@@ -93,10 +103,19 @@ int main() {
       try { json{{"volume", 20}, {"mute", false}}.get<AudioSettings>(); } catch (const json::exception&) { rejected = true; }
       Check(rejected, "panel audio updates must send every field");
     }
-    const auto mixed = run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}, {"tail", true}}}});
-    Check(mixed["code"] == "invalid_arguments" && mixed["error"].get<std::string>().find("section") != std::string::npos,
-      "fields from several sections ask for separate calls");
     const int beforeBadSettings = settingsCalls;
+    const auto mixed = run("jpet_settings", {{"action", "update"}, {"settings", {{"volume", 10}, {"tail", true}}}});
+    Check(mixed["code"] == "invalid_arguments" && mixed["error"] == "一次update只能修改一个section的字段，请拆分调用并指定section",
+      "fields from several sections ask for separate calls");
+    const auto readOnly = run("jpet_settings", {{"action", "update"}, {"section", "clothes"}, {"settings", {{"mute", true}}}});
+    Check(readOnly["code"] == "invalid_arguments" &&
+      readOnly["error"] == R"(section 必须为 ["audio","display","interaction","notifications","appearance"] 中的一项)",
+      "explicit read-only section lists writable choices instead of inferring from the patch");
+    const auto mismatch = run("jpet_settings", {{"action", "update"}, {"section", "display"}, {"settings", {{"mute", true}}}});
+    Check(mismatch["code"] == "invalid_arguments" && mismatch["error"] == R"(display 只允许字段 ["scale","green","limit"])",
+      "explicit section rejects fields belonging to a different section");
+    Check(run("jpet_settings", {{"action", "update"}, {"settings", {{"mute", 1}}}}) ==
+      json{{"ok", false}, {"error", "设置开关必须为true或false"}}, "invalid switch remains a plain failure");
     for (const auto& request : {
       json{{"action", "get"}, {"section", "voice"}}, json{{"action", "get"}, {"section", "account"}},
       json{{"action", "get"}, {"api_key", "secret"}}, json{{"action", "logout"}},
