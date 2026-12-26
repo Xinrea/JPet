@@ -644,73 +644,34 @@ void LAppDelegate::OnMouseCallBack(GLFWwindow *window, int button, int action,
       _view->GetMenuSprite()->Show();
       _menu_captured = true;
     } else if (GLFW_RELEASE == action) {
-      auto selected = _view->GetMenuSprite()->GetSelected();
-      _view->GetMenuSprite()->Hide();
+      auto *menu = _view->GetMenuSprite();
+      const auto selected = menu->GetSelected();
+      menu->Hide();
       _menu_captured = false;
-      if (selected == MenuSelect::None) {
-        return;
-      }
-      // process item selected
-      int item_index = 0;
+
+      int index;
       switch (selected) {
-      case MenuSelect::UP: {
-        item_index = 0;
+      case MenuSelect::None: return;
+      case MenuSelect::UP:    index = 0; break;
+      case MenuSelect::RIGHT: index = 1; break;
+      case MenuSelect::DOWN:  index = 2; break;
+      case MenuSelect::LEFT:  index = 3; break;
+      default:                index = 0; break;
+      }
+
+      auto *dm = DataManager::GetInstance();
+      const auto prefix = "shortcut." + std::to_string(index);
+      switch (dm->GetWithDefault(prefix + ".type", 3)) {
+      case 0: // app
+      case 1: // folder
+      case 2: { // website
+        const auto param = dm->GetWithDefault(prefix + ".param", "");
+        if (!param.empty()) Platform::Open(param);
         break;
       }
-      case MenuSelect::RIGHT: {
-        item_index = 1;
-        break;
-      }
-      case MenuSelect::DOWN: {
-        item_index = 2;
-        break;
-      }
-      case MenuSelect::LEFT: {
-        item_index = 3;
-        break;
-      }
-      default: {
-        item_index = 0;
-      }
-      }
-      auto dm = DataManager::GetInstance();
-      auto prefix = "shortcut." + std::to_string(item_index);
-      // handle setting item
-      int item_type = dm->GetWithDefault(prefix + ".type", 3);
-      switch (item_type) {
-      case 0: {
-        // open app
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 1: {
-        // open folder
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 2: {
-        // open link
-        string param = dm->GetWithDefault(prefix + ".param", "");
-        if (param.empty()) {
-          break;
-        }
-        Platform::Open(param);
-        break;
-      }
-      case 3: {
+      case 3:
         ShowPanel();
         break;
-      }
-      default: {
-      }
       }
     }
   }
