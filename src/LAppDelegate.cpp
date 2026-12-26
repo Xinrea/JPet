@@ -56,6 +56,7 @@
 #include "resource.h"
 
 #ifdef _WIN32
+#include "WinToastEventHandler.h"
 #define WM_IAWENTRAY WM_USER + 5
 #endif
 
@@ -408,6 +409,13 @@ void LAppDelegate::Run() {
 
     // 隐藏等待后也要处理事件、语音和缩放。
     glfwPollEvents();
+#ifdef _WIN32
+    for (const auto& event : WinToastEventHandler::PollPanelEvents()) {
+      if (_isEnd || glfwWindowShouldClose(_window)) break;
+      ForceShowPanel();
+      PanelServer::GetInstance()->Notify(event);
+    }
+#endif
     VoiceChat::GetInstance()->Tick(_window);
 
     // AudioManager skips the idle voice while it is muted.
