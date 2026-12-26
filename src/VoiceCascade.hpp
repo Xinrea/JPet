@@ -9,6 +9,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -136,10 +137,13 @@ class Pipeline {
   nlohmann::json messages_ = nlohmann::json::array();
   // Summary requests share the cancellable chat backend, but never reach speech,
   // tools, or the visible transcript. Replace history only after a valid summary.
-  bool compacting_ = false;
-  size_t compactCount_ = 0, compactRuns_ = 0;
-  std::string compactText_;
-  nlohmann::json compactUser_;  // Latest user request if it lies in the prefix.
+  struct Compaction {
+    size_t count;
+    nlohmann::json pinnedUser;  // Latest user request if it lies in the prefix.
+    std::string text;
+  };
+  std::optional<Compaction> compaction_;
+  size_t compactRuns_ = 0;  // Per user turn, across summary requests and tool rounds.
   uint64_t turn_ = 0;
   int round_ = 0, rounds_ = 0;
   bool replyActive_ = false, chatActive_ = false, roundDone_ = false, audible_ = false;

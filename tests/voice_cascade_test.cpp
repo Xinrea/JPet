@@ -464,19 +464,36 @@ void CompactionFailures() {
           f.tools.empty() && f.synth->spoken.empty() && f.message.find("压缩失败") != std::string::npos,
           "failed, empty, truncated, tool-calling, non-shrinking or unterminated summaries retain original history and stop safely");
   }
-  for (bool reset : {false, true}) {
+  enum class End { Stop, Reset, Failure };
+  for (auto end : {End::Stop, End::Reset, End::Failure}) {
     Fixture f(false, false, false, window);
     f.pipeline->SetContext(context);
     f.pipeline->SubmitText("继续");
     const auto before = f.pipeline->Context();
     f.chat->pending.push_back({ChatEvent::Type::Text, "不能保存的部分摘要", {}, {}});
     f.pipeline->Tick();
-    if (reset) f.pipeline->Reset(); else f.pipeline->StopReply();
+    if (end == End::Stop) f.pipeline->StopReply();
+    else if (end == End::Reset) f.pipeline->Reset();
+    else {
+      f.chat->pending.push_back({ChatEvent::Type::Failed, "network error", {}, {}});
+      f.pipeline->Tick();
+    }
     f.Stream({"迟到的摘要"});
     Check(f.pipeline->Context() == before && !f.pipeline->Replying(),
-          "stop and reset discard partial/late summaries without altering context");
+          "stop, reset and failure discard partial/late summaries without altering context");
     f.pipeline->SubmitText("新的问题");
-    Check(!f.chat->requests.back().contains("tools"), "an interrupted compaction can be retried by the next turn");
+    Check(f.chat->requests.size() == 2 && !f.chat->requests.back().contains("tools"),
+          "the next turn retries compaction");
+    f.Stream({"完整的新摘要"});
+    const auto& resumed = f.chat->requests.back();
+    const auto messages = resumed["messages"].dump();
+    Check(resumed.contains("tools") && resumed["messages"][1] == f.pipeline->Context()[0] &&
+          resumed["messages"][1]["content"].get<std::string>().find("完整的新摘要") != std::string::npos &&
+          messages.find("不能保存的部分摘要") == std::string::npos && messages.find("迟到的摘要") == std::string::npos,
+          "the resumed chat uses only the new summary");
+    f.Stream({"新的回答"});
+    Check(!f.pipeline->Replying() && f.pipeline->Context().back()["content"] == "新的回答",
+          "the retried turn completes normally");
   }
   Fixture huge(false, false, false, 10000);
   huge.pipeline->SubmitText(std::string(60000, 'x'));
