@@ -309,8 +309,16 @@ void LAppDelegate::ApplyGreenWindowStyle() {
 #endif
 
 void LAppDelegate::StartPanelServices() {
+  _us = std::make_unique<UserStateManager>(DynamicNotify, LiveNotify);
+#ifdef _WIN32
+  _us->Init(_followlist, _mainHwnd);
+#else
+  _us->Init(_followlist);
+#endif
+
+  // The notification routes borrow _us until StopPanelServices joins the server.
   _panelServer = PanelServer::GetInstance();
-  _panelServer->Start();
+  _panelServer->Start(_us.get());
 
   // Init Game Panel
 #ifdef _WIN32
@@ -319,13 +327,6 @@ void LAppDelegate::StartPanelServices() {
   _panel = std::make_unique<GamePanel>();
 #endif
   if (std::getenv("JPET_AUTO_SHOW_PANEL")) _panel->ForceShow();
-  // 用户状态管理初始化
-  _us = std::make_unique<UserStateManager>(DynamicNotify, LiveNotify);
-#ifdef _WIN32
-  _us->Init(_followlist, _mainHwnd);
-#else
-  _us->Init(_followlist);
-#endif
 
   UpdateManager::GetInstance()->Start([](const Updates::Release& release) {
     if (DataManager::GetInstance()->GetConfig<bool>("notify", "update", true)) {
@@ -334,7 +335,7 @@ void LAppDelegate::StartPanelServices() {
     }
   });
 
-  if (!std::getenv("JPET_SMOKE_TEST")) GameManager::GetInstance()->Start();
+  GameManager::GetInstance()->Start();
 }
 
 void LAppDelegate::SetGreen(bool green) {

@@ -120,6 +120,25 @@ def check_config_routes(port):
     print("PASS audio and shortcut defaults, updates and unknown browse type")
 
 
+def check_notification_routes(port, config_path):
+    path = "/api/config/notify"
+    watches = [{"uid": "789", "uname": ""}, {"uid": "123", "uname": ""}]
+    settings = {"dynamic": True, "live": False, "update": True}
+    expected = (200, {**settings, "watch_list": watches})
+    assert request(port, path) == expected
+    previous = config_path.read_bytes()
+    for method, uid in (("PUT", "456"), ("DELETE", "789")):
+        assert request(port, path, {"uid": uid}, method=method) == (503, {"error": "通知服务尚未就绪"})
+        assert request(port, path) == expected
+        assert config_path.read_bytes() == previous
+
+    changed = {"dynamic": False, "live": True, "update": False}
+    post_empty(port, path, changed)
+    assert request(port, path) == (200, {**changed, "watch_list": watches})
+    post_empty(port, path, settings)
+    print("PASS notification settings, configured order and read-only follows without watchers")
+
+
 def check_other_updates(port, config_path):
     path = "/api/config/other"
     for track in (False, True):
@@ -158,7 +177,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
             # Valid TOML with invalid section types must behave like missing
             # settings without discarding unrelated values or valid follows.
             Path(profile, "jpet.toml").write_text(
-                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["123", 4, "789"]\n'
+                'voice = false\nother = 1\n[notify]\nlive = false\nfollowList = ["789", 4, "123"]\n'
             )
         process = subprocess.Popen([str(app), "--panel-smoke-test"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -179,6 +198,9 @@ def main(gui=False, app=APP, saved_endpoint=None):
             assert code == 200 and not {"api_key", "has_api_key", "workspace_id"} & config.keys()
             config_path = Path(profile, "jpet.toml")
             if saved_endpoint:
+                assert request(port, "/api/config/notify") == (
+                    200, {"dynamic": True, "live": True, "update": True, "watch_list": None}
+                )
                 assert request(port, "/api/config/other") == (200, {"track": True, "dropfile": False})
                 assert config["chat_keys"]["thirdparty"] and config["chat_base_url"] == saved_endpoint
                 changed = {"chat_provider": "thirdparty", "chat_base_url": "https://new.example.org/v1"}
@@ -193,6 +215,8 @@ def main(gui=False, app=APP, saved_endpoint=None):
                 assert re.search(r"""^\s*track\s*=\s*["']invalid["']""", config_path.read_text(), re.MULTILINE)
                 check_other_updates(port, config_path)
                 return
+            if not gui:
+                check_notification_routes(port, config_path)
             check_account_routes(port)
             check_game_routes(port)
             check_task_routes(port)
@@ -378,7 +402,7 @@ def main(gui=False, app=APP, saved_endpoint=None):
             if not gui:
                 assert request(port, "/api/config/other")[1] == {"track": True, "dropfile": True}
                 assert re.search(r"^\s*live\s*=\s*false", contents, re.MULTILINE)
-                assert re.search(r"""followList\s*=\s*\[\s*["']123["']\s*,\s*["']789["']\s*\]""", contents)
+                assert re.search(r"""followList\s*=\s*\[\s*["']789["']\s*,\s*["']123["']\s*\]""", contents)
             assert re.search(r'^\s*input_mode\s*=\s*[\"\']hold[\"\']', contents, re.MULTILINE)
             assert re.search(r'^\s*shortcut\s*=\s*[\"\']ControlRight\+Space[\"\']', contents, re.MULTILINE)
             # An empty shortcut restores the default, saved empty so it follows the platform.
