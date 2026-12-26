@@ -11,6 +11,7 @@
 #include "Wbi.hpp"
 #include "Platform.hpp"
 #include "UpdateManager.hpp"
+#include "UserStateManager.h"
 #include "VoiceChat.hpp"
 #include "VoicePlatform.hpp"
 
@@ -440,9 +441,9 @@ void RegisterVoiceRoutes(httplib::Server& server, int port) {
   });
 }
 
-void SendCurrentWatchList(httplib::Response& res) {
+void SendCurrentWatchList(httplib::Response& res, UserStateManager& watchers) {
   std::map<std::string, WatchTarget> targets;
-  LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(targets);
+  watchers.GetTargetList(targets);
   nlohmann::json watchList;
   for (const auto& entry : targets) {
     const auto& target = entry.second;
@@ -451,15 +452,15 @@ void SendCurrentWatchList(httplib::Response& res) {
   res.set_content(nlohmann::json{{"watch_list", watchList}}.dump(), "application/json");
 }
 
-void RegisterNotificationRoutes(httplib::Server& server) {
-  server.Get("/api/config/notify", [](const httplib::Request&, httplib::Response& res) {
+void RegisterNotificationRoutes(httplib::Server& server, UserStateManager* watchers) {
+  server.Get("/api/config/notify", [watchers](const httplib::Request&, httplib::Response& res) {
     bool dynamic, live, update;
     const auto followList = DataManager::GetInstance()->GetFollowList();
     DataManager::GetInstance()->GetNotify(&dynamic, &live, &update);
 
     // Unlike PUT and DELETE, GET keeps configured order and unresolved UIDs.
     std::map<std::string, WatchTarget> targets;
-    LAppDelegate::GetInstance()->GetUserStateManager()->GetTargetList(targets);
+    if (watchers) watchers->GetTargetList(targets);
     nlohmann::json watchList;
     for (const auto& uid : followList) {
       watchList.push_back({{"uid", uid}, {"uname", targets[uid].uname}});
@@ -479,24 +480,32 @@ void RegisterNotificationRoutes(httplib::Server& server) {
     LAppDelegate::GetInstance()->LiveNotify = json.at("live");
     LAppDelegate::GetInstance()->UpdateNotify = json.at("update");
   });
-  server.Put("/api/config/notify", [](const httplib::Request& req, httplib::Response& res) {
+  if (!watchers) {
+    const auto unavailable = [](const httplib::Request&, httplib::Response& res) {
+      JsonError(res, 503, "通知服务尚未就绪");
+    };
+    server.Put("/api/config/notify", unavailable);
+    server.Delete("/api/config/notify", unavailable);
+    return;
+  }
+  server.Put("/api/config/notify", [watchers](const httplib::Request& req, httplib::Response& res) {
     nlohmann::json json = nlohmann::json::parse(req.body);
     std::string uid = json.at("uid");
     if (uid == "") {
       LAppPal::PrintLog("[PUT /api/config/notify]UID is empty");
       res.status = 400;
     } else {
-      LAppDelegate::GetInstance()->GetUserStateManager()->AddWatcher(uid);
+      watchers->AddWatcher(uid);
       DataManager::GetInstance()->AddFollow(uid);
     }
-    SendCurrentWatchList(res);
+    SendCurrentWatchList(res, *watchers);
   });
-  server.Delete("/api/config/notify", [](const httplib::Request& req, httplib::Response& res) {
+  server.Delete("/api/config/notify", [watchers](const httplib::Request& req, httplib::Response& res) {
     auto json = nlohmann::json::parse(req.body);
     std::string uid = json.at("uid");
-    LAppDelegate::GetInstance()->GetUserStateManager()->RemoveWatcher(uid);
+    watchers->RemoveWatcher(uid);
     DataManager::GetInstance()->RemoveFollow(uid);
-    SendCurrentWatchList(res);
+    SendCurrentWatchList(res, *watchers);
   });
 }
 
@@ -570,7 +579,6 @@ void RegisterConfigRoutes(httplib::Server& server, int port) {
     DataManager::GetInstance()->UpdateDropFile(json.at("dropfile"));
     res.status = DataManager::GetInstance()->Save() ? 200 : 500;
   });
-  RegisterNotificationRoutes(server);
 
   server.Get("/api/config/shortcut", [](const httplib::Request&, httplib::Response& res) {
     nlohmann::json shortcuts;
@@ -612,8 +620,10 @@ void RegisterBrowseAndSnapshotRoutes(httplib::Server& server) {
 
 }  // namespace
 
-void PanelServer::Start() {
-  worker_ = std::thread(&PanelServer::doServe, this);
+void PanelServer::Start(UserStateManager* watchers) {
+  worker_ = std::thread(&PanelServer::doServe, this, watchers);
+  // Wait for listen() to start or fail before opening the panel or calling Stop().
+  server->wait_until_ready();
 }
 
 void PanelServer::Stop() {
@@ -664,7 +674,7 @@ void PanelServer::initSSE() {
   });
 }
 
-void PanelServer::doServe() {
+void PanelServer::doServe(UserStateManager* watchers) {
   int port = 8053;
   // A smoke test can run beside the user's app with an isolated profile/port.
   if (std::getenv("JPET_SMOKE_TEST")) {
@@ -680,6 +690,7 @@ void PanelServer::doServe() {
   RegisterTaskRoutes(*server);
   RegisterDesktopOpenRoutes(*server);
   RegisterConfigRoutes(*server, port);
+  RegisterNotificationRoutes(*server, watchers);
   RegisterBrowseAndSnapshotRoutes(*server);
   RegisterUpdateRoutes(*server);
 
@@ -687,7 +698,7 @@ void PanelServer::doServe() {
   registerAvatarRoute();
   registerQrRoutes();
   initSSE();
-  if (!_stopping) server->listen("127.0.0.1", port);
+  server->listen("127.0.0.1", port);
   LAppPal::PrintLog(LogLevel::Info, "[PanelServer]Worker exit");
 }
 

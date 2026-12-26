@@ -5,6 +5,8 @@
 #include <cstdint>
 #include "AccountAvatarCache.hpp"
 
+class UserStateManager;
+
 class PanelServer {
  private:
   httplib::Server* server;
@@ -23,7 +25,7 @@ class PanelServer {
 
   bool DataSinkHandle(httplib::DataSink& sink, uint64_t& cursor);
 
-  void doServe();
+  void doServe(UserStateManager* watchers);
   void registerAccountRoutes();
   void registerAvatarRoute();
   void registerQrRoutes();
@@ -39,7 +41,8 @@ class PanelServer {
     delete server;
   }
 
-  void Start();
+  // If supplied, watchers must be initialized and remain alive until Stop() returns.
+  void Start(UserStateManager* watchers = nullptr);
   void Stop();
 
   void Notify(const std::string& message);
