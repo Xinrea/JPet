@@ -15,16 +15,12 @@ constexpr size_t MaxOutput = 12000;
 constexpr size_t MaxUrl = 2048;
 constexpr size_t MaxNodes = 30000;
 constexpr size_t MaxDepth = 128;
+using WebText::Lower;
+using WebText::Space;
 
-bool Space(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 bool NameChar(unsigned char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':';
-}
-std::string Lower(std::string_view s) {
-  std::string out(s);
-  for (auto& c : out) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-  return out;
 }
 void AppendCodepoint(std::string& out, unsigned cp) {
   if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp == 0) cp = 0xfffd;
@@ -75,16 +71,9 @@ bool Scan(const std::string& html, std::vector<Node>& nodes) {
       if (end == std::string::npos) return false;
       pos = end + 3; continue;
     }
-    const auto start = pos++;
-    bool quoted = false; char quote = 0;
-    size_t end = pos;
-    for (; end < html.size() && end - start <= 16384; ++end) {
-      const char c = html[end];
-      if (quoted) { if (c == quote) quoted = false; }
-      else if (c == '\'' || c == '"') { quote = c; quoted = true; }
-      else if (c == '>') break;
-    }
-    if (end == html.size() || end - start > 16384) return false;
+    const auto end = WebText::FindTagEnd(html, pos);
+    if (end == std::string_view::npos) return false;
+    ++pos;
     if (lower.compare(pos, 8, "!doctype") == 0) { pos = end + 1; continue; }
     const bool closing = html[pos] == '/';
     if (closing) ++pos;

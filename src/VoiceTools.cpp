@@ -244,7 +244,7 @@ std::string ToolLabel(const std::string& name) {
 
 json ExecuteTool(const ToolCall& call, const ToolDependencies& dependencies, const std::function<bool()>& cancelled) {
   try {
-    if (call.arguments.size() > 16384) return Fail("工具参数过长");
+    if (call.arguments.size() > MaxToolCallArgumentBytes) return Fail("工具参数过长");
     const auto args = json::parse(call.arguments);
     if (call.name == "jpet_settings") return ExecuteSettings(args, dependencies, cancelled);
     for (const auto& [name, section] : GameQueries) if (call.name == name) {
