@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, createEventDispatcher } from "svelte";
   import { visibleInterval } from "../visibleInterval.js";
+  import { chatModelAccess } from "../chatModelAccess.js";
   import { Input, Button, Select } from "flowbite-svelte";
   import SettingCard from "./SettingCard.svelte";
   import UiIcon from "./UiIcon.svelte";
@@ -161,13 +162,12 @@
     audioDevices = settings.audio_devices || audioDevices;
   }
   $: providerName = chatProviders.find(provider => provider.id === chatProvider)?.name || "";
-  $: endpointChanged = chatProvider === "thirdparty" && chatBaseUrl.trim() !== savedBaseUrl;
-  $: chatHasKey = !!chatKeys[chatProvider] && !endpointChanged;
-  // OpenRouter lists models without a key; the others need a saved or typed one.
-  // A function, so handlers see the values they just assigned.
-  const listable = (provider, baseUrl, apiKey, keys, savedUrl) => !!provider && (provider !== "thirdparty" || !!baseUrl.trim()) &&
-    (provider === "openrouter" || !!apiKey.trim() || (!!keys[provider] && (provider !== "thirdparty" || baseUrl.trim() === savedUrl)));
-  $: canListModels = listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl);
+  $: ({ endpointChanged, chatHasKey, canListModels } =
+    chatModelAccess(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl));
+  // Handlers may run before the reactive declaration sees newly assigned values.
+  function currentModelAccess() {
+    return chatModelAccess(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl);
+  }
   // Image input decides whether Joi can look at the desktop. The list says so
   // for DeepSeek and OpenRouter; otherwise the user ticks it.
   $: listedVision = chatModels.find(model => model.id === chatModel)?.vision;
@@ -182,7 +182,7 @@
   $: modelItems = [...(chatModel && !chatModels.some(model => model.id === chatModel) ? [{ value: chatModel, name: `${chatModel}（当前）` }] : []),
     ...chatModels.map(model => ({ value: model.id, name: model.name === model.id ? model.id : `${model.name} · ${model.id}` }))];
   async function loadModels() {
-    if (!listable(chatProvider, chatBaseUrl, chatApiKey, chatKeys, savedBaseUrl)) return;
+    if (!currentModelAccess().canListModels) return;
     const request = ++modelsRequest;
     modelsLoading = true; modelsError = "";
     const payload = { provider: chatProvider };
@@ -206,18 +206,16 @@
       if (!voiceDisposed && request === modelsRequest) modelsLoading = false;
     }
   }
-  function changeProvider() {
-    ++modelsRequest;
-    chatModels = []; modelsError = ""; modelsLoading = false; chatApiKey = ""; chatMessage = ""; chatError = "";
-    chatModel = ""; chatVision = false; chatContextWindow = 32768;
-    chatBaseUrl = chatProvider === "thirdparty" ? savedBaseUrl : "";
-    loadModels();
-  }
-  function changeBaseUrl() {
+  function resetChatForm() {
     ++modelsRequest;
     chatModels = []; modelsError = ""; modelsLoading = false;
-    chatModel = ""; chatVision = false; chatApiKey = ""; chatMessage = ""; chatError = "";
-    chatContextWindow = 32768;
+    chatApiKey = ""; chatMessage = ""; chatError = "";
+    chatModel = ""; chatVision = false; chatContextWindow = 32768;
+  }
+  function changeProvider() {
+    resetChatForm();
+    chatBaseUrl = chatProvider === "thirdparty" ? savedBaseUrl : "";
+    loadModels();
   }
   function applyChatSettings(settings) {
     chatProviders = settings.chat_providers || chatProviders;
@@ -280,7 +278,7 @@
   }
   async function saveChatSettings() {
     chatError = ""; chatMessage = "";
-    if (endpointChanged && !chatApiKey.trim()) {
+    if (currentModelAccess().endpointChanged && !chatApiKey.trim()) {
       chatError = "修改第三方接口地址后，请重新填写 API Key";
       return;
     }
@@ -380,7 +378,7 @@
     <SettingCard title="大模型" icon="settings">
       <div class="setting-field"><label for="chat-provider">服务</label><Select id="chat-provider" items={chatProviders.map(provider => ({ value: provider.id, name: provider.name }))} bind:value={chatProvider} on:change={changeProvider} placeholder="请选择大模型服务" disabled={voiceLoading || chatSaving} /></div>
       {#if chatProvider === "thirdparty"}
-      <div class="setting-field"><label for="chat-base-url">接口地址</label><Input id="chat-base-url" bind:value={chatBaseUrl} on:input={changeBaseUrl} on:change={loadModels} placeholder="OpenAI 兼容的 Base URL，如 https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength={512} disabled={voiceLoading || chatSaving} /></div>
+      <div class="setting-field"><label for="chat-base-url">接口地址</label><Input id="chat-base-url" bind:value={chatBaseUrl} on:input={resetChatForm} on:change={loadModels} placeholder="OpenAI 兼容的 Base URL，如 https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength={512} disabled={voiceLoading || chatSaving} /></div>
       {#if endpointChanged && chatKeys.thirdparty}<p class="setting-help">接口地址已更改，请重新填写 API Key。</p>{/if}
       {/if}
       {#if chatProvider}
