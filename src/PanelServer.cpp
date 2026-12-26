@@ -116,6 +116,58 @@ void JsonError(httplib::Response& res, int status, const std::string& error) {
   res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
 }
 
+void HandleWebViewLog(const httplib::Request& req, httplib::Response& res) {
+  if (req.body.size() > 4096) {
+    res.status = 413;
+    return;
+  }
+  try {
+    const auto json = nlohmann::json::parse(req.body);
+    const auto message = json.value("message", std::string{});
+    if (message.empty()) {
+      res.status = 400;
+      return;
+    }
+    const auto level = json.value("level", std::string{"error"});
+    auto logLevel = LogLevel::Error;
+    if (level == "debug") logLevel = LogLevel::Debug;
+    else if (level == "info") logLevel = LogLevel::Info;
+    else if (level == "warn") logLevel = LogLevel::Warn;
+    LAppPal::PrintLog(logLevel, "[WebView] %s", message.c_str());
+    res.status = 204;
+  } catch (const std::exception& e) {
+    LAppPal::PrintLog(LogLevel::Warn, "[WebView]Invalid log payload: %s", e.what());
+    res.status = 400;
+  }
+}
+
+void RegisterUpdateRoutes(httplib::Server& server) {
+  server.Get("/api/version", [](const httplib::Request&, httplib::Response& res) {
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(UpdateManager::GetInstance()->Status().dump(), "application/json");
+  });
+  const auto updateAction = [](auto action) {
+    return [action](const httplib::Request& req, httplib::Response& res) {
+      // The panel is same-origin. Reject browser requests from other sites.
+      const auto origin = req.get_header_value("Origin");
+      if (!origin.empty() && origin != "http://127.0.0.1:8053" && origin != "http://localhost:8053") {
+        res.status = 403;
+        res.set_content(R"({"error":"请求来源无效"})", "application/json");
+        return;
+      }
+      std::string error;
+      const bool accepted = (UpdateManager::GetInstance()->*action)(error);
+      auto status = UpdateManager::GetInstance()->Status();
+      if (!accepted) status["error"] = error;
+      res.status = accepted ? 202 : 409;
+      res.set_content(status.dump(), "application/json");
+    };
+  };
+  server.Post("/api/update/check", updateAction(&UpdateManager::Check));
+  server.Post("/api/update/download", updateAction(&UpdateManager::Download));
+  server.Post("/api/update/install", updateAction(&UpdateManager::Install));
+}
+
 void SendGameProfile(httplib::Response& res) {
   res.set_content(GameManager::GetInstance()->Snapshot()["profile"].dump(), "application/json");
 }
@@ -462,36 +514,7 @@ void PanelServer::doServe() {
     }
   }
   server->set_base_dir("resources/panel/dist");
-  server->Post("/api/log", [](const httplib::Request &req,
-                              httplib::Response &res) {
-    if (req.body.size() > 4096) {
-      res.status = 413;
-      return;
-    }
-    try {
-      const auto json = nlohmann::json::parse(req.body);
-      const auto message = json.value("message", std::string{});
-      if (message.empty()) {
-        res.status = 400;
-        return;
-      }
-      const auto level = json.value("level", std::string{"error"});
-      if (level == "debug") {
-        LAppPal::PrintLog(LogLevel::Debug, "[WebView] %s", message.c_str());
-      } else if (level == "info") {
-        LAppPal::PrintLog(LogLevel::Info, "[WebView] %s", message.c_str());
-      } else if (level == "warn") {
-        LAppPal::PrintLog(LogLevel::Warn, "[WebView] %s", message.c_str());
-      } else {
-        LAppPal::PrintLog(LogLevel::Error, "[WebView] %s", message.c_str());
-      }
-      res.status = 204;
-    } catch (const std::exception &e) {
-      LAppPal::PrintLog(LogLevel::Warn, "[WebView]Invalid log payload: %s",
-                        e.what());
-      res.status = 400;
-    }
-  });
+  server->Post("/api/log", HandleWebViewLog);
   RegisterGameRoutes(*server);
   RegisterTaskRoutes(*server);
   server->Post("/api/config/folder", [](const httplib::Request &req, httplib::Response &res) {
@@ -619,29 +642,7 @@ void PanelServer::doServe() {
                                           httplib::Response &res) {
       LAppDelegate::GetInstance()->Snapshot();
   });
-  server->Get("/api/version", [](const httplib::Request &req,
-                                          httplib::Response &res) {
-      res.set_header("Cache-Control", "no-store");
-      res.set_content(UpdateManager::GetInstance()->Status().dump(), "application/json");
-  });
-  const auto updateAction = [](auto action) {
-    return [action](const httplib::Request& req, httplib::Response& res) {
-      // The panel is same-origin. Reject browser requests from other sites.
-      const auto origin = req.get_header_value("Origin");
-      if (!origin.empty() && origin != "http://127.0.0.1:8053" && origin != "http://localhost:8053") {
-        res.status = 403; res.set_content(R"({"error":"请求来源无效"})", "application/json"); return;
-      }
-      std::string error;
-      const bool accepted = (UpdateManager::GetInstance()->*action)(error);
-      auto status = UpdateManager::GetInstance()->Status();
-      if (!accepted) status["error"] = error;
-      res.status = accepted ? 202 : 409;
-      res.set_content(status.dump(), "application/json");
-    };
-  };
-  server->Post("/api/update/check", updateAction(&UpdateManager::Check));
-  server->Post("/api/update/download", updateAction(&UpdateManager::Download));
-  server->Post("/api/update/install", updateAction(&UpdateManager::Install));
+  RegisterUpdateRoutes(*server);
 
   server->Delete("/api/account", [&](const httplib::Request &req,
                                      httplib::Response &res) {
