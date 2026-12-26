@@ -110,8 +110,30 @@ bool LAppDelegate::Initialize() {
 #ifdef _WIN32
   Platform::IgnoreNotificationShortcut();
 #endif
+  LoadSettings();
+  _au = AudioManager::GetInstance();
+  _au->Initialize();
+  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]AudioManager Init");
+
+  if (!InitializeGlfw() || !CreateGlfwWindow()) return GL_FALSE;
+  InitializeNativeWindow();
+  if (!InitializeRendering()) return GL_FALSE;
+  RegisterWindowCallbacks();
+#ifdef _WIN32
+  InitializeTrayIcon();
+#endif
+
+  _view->Initialize();
+  InitializeCubism();
+  srand(time(NULL));
+
+  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
+  StartPanelServices();
+  return GL_TRUE;
+}
+
+void LAppDelegate::LoadSettings() {
   DataManager *dataManager = DataManager::GetInstance();
-  // 设置初始化
   dataManager->GetWindowPos(&_iposX, &_iposY);
   dataManager->GetDisplay(&_scale, &Green, &isLimit);
   _followlist = dataManager->GetFollowList();
@@ -119,12 +141,9 @@ bool LAppDelegate::Initialize() {
 
   RenderTargetWidth = _scale * DRenderTargetWidth;
   RenderTargetHeight = _scale * DRenderTargetHeight;
-  // 音频初始化
-  _au = AudioManager::GetInstance();
-  _au->Initialize();
-  LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]AudioManager Init");
+}
 
-  // GLFWの初期化
+bool LAppDelegate::InitializeGlfw() {
   if (glfwInit() == GL_FALSE) {
     if (DebugLogEnable) {
       LAppPal::PrintLog("[LAppDelegate]Can't initilize GLFW");
@@ -146,8 +165,10 @@ bool LAppDelegate::Initialize() {
   }
   _mHeight = mode->height;
   _mWidth = mode->width;
+  return GL_TRUE;
+}
 
-  // Windowの生成_
+bool LAppDelegate::CreateGlfwWindow() {
   // 使用GLFW_DECORATED实现边框，会导致1703版本及以前，整个窗口鼠标穿透
   glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
   glfwWindowHint(GLFW_RESIZABLE, GL_FALSE);
@@ -179,10 +200,12 @@ bool LAppDelegate::Initialize() {
   GLFWcursor *cursor = glfwCreateStandardCursor(GLFW_HAND_CURSOR);
   glfwSetCursor(_window, cursor);
   glfwSetWindowPos(_window, _iposX, _iposY);
+  return GL_TRUE;
+}
 
+void LAppDelegate::InitializeNativeWindow() {
 #ifdef _WIN32
-  HWND hwnd = glfwGetWin32Window(_window);
-  _mainHwnd = hwnd;
+  _mainHwnd = glfwGetWin32Window(_window);
 
   // 解决Win7下会在任务栏显示的bug
   HWND phwnd = CreateWindow(NULL,                      // window class name
@@ -196,22 +219,12 @@ bool LAppDelegate::Initialize() {
                             NULL,           // window menu handle
                             NULL,           // program instance handle
                             NULL);          // creation parameters
-  SetParent(hwnd, phwnd);
+  SetParent(_mainHwnd, phwnd);
 
-  SetWindowLong(hwnd, GWL_EXSTYLE,
+  SetWindowLong(_mainHwnd, GWL_EXSTYLE,
                 WS_EX_ACCEPTFILES | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
-
-  if (Green) {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle &= ~WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  } else {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle |= WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  }
-
-  SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255, LWA_COLORKEY);
+  ApplyGreenWindowStyle();
+  SetLayeredWindowAttributes(_mainHwnd, RGB(0, 0, 0), 255, LWA_COLORKEY);
 #else
   MacDesktop::Initialize(_window);
 #endif
@@ -220,7 +233,9 @@ bool LAppDelegate::Initialize() {
   int x, y;
   glfwGetWindowPos(_window, &x, &y);
   _au->Update(x, y, RenderTargetWidth, RenderTargetHeight, _mWidth, _mHeight);
+}
 
+bool LAppDelegate::InitializeRendering() {
   // Windowのコンテキストをカレントに設定
   glfwMakeContextCurrent(_window);
   if (isLimit) {
@@ -246,8 +261,10 @@ bool LAppDelegate::Initialize() {
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
   glEnable(GL_MULTISAMPLE);
+  return GL_TRUE;
+}
 
-  // コールバック関数の登録
+void LAppDelegate::RegisterWindowCallbacks() {
   glfwSetMouseButtonCallback(_window, EventHandler::OnMouseCallBack);
   glfwSetDropCallback(_window, EventHandler::OnDropCallBack);
   glfwSetCursorPosCallback(_window, EventHandler::OnMouseCallBack);
@@ -261,12 +278,13 @@ bool LAppDelegate::Initialize() {
   glfwGetWindowSize(LAppDelegate::GetInstance()->GetWindow(), &width, &height);
   _windowWidth = width;
   _windowHeight = height;
+}
 
-  // 托盘图标初始化
 #ifdef _WIN32
+void LAppDelegate::InitializeTrayIcon() {
   appIcon = LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1));
   nid.cbSize = sizeof(NOTIFYICONDATA);
-  nid.hWnd = hwnd;
+  nid.hWnd = _mainHwnd;
   nid.uID = IDI_ICON1;
   nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   nid.uCallbackMessage = WM_IAWENTRAY;
@@ -276,24 +294,27 @@ bool LAppDelegate::Initialize() {
   Shell_NotifyIcon(NIM_ADD, &nid);
 
   // 设置窗口图标（绿幕模式下会显示在任务栏）
-  SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)appIcon);
+  SendMessage(_mainHwnd, WM_SETICON, ICON_BIG, (LPARAM)appIcon);
+}
+
+void LAppDelegate::ApplyGreenWindowStyle() {
+  DWORD exStyle = GetWindowLong(_mainHwnd, GWL_EXSTYLE);
+  if (Green) {
+    exStyle &= ~WS_EX_TOOLWINDOW;
+  } else {
+    exStyle |= WS_EX_TOOLWINDOW;
+  }
+  SetWindowLong(_mainHwnd, GWL_EXSTYLE, exStyle);
+}
 #endif
 
-  // AppView 初始化
-  _view->Initialize();
-
-  // Cubism SDK 初始化
-  InitializeCubism();
-
-  srand(time(NULL));
-
-  if (std::getenv("JPET_SMOKE_TEST")) return GL_TRUE;
+void LAppDelegate::StartPanelServices() {
   _panelServer = PanelServer::GetInstance();
   _panelServer->Start();
 
   // Init Game Panel
 #ifdef _WIN32
-  _panel = std::make_unique<GamePanel>(hwnd, GetModuleHandle(NULL));
+  _panel = std::make_unique<GamePanel>(_mainHwnd, GetModuleHandle(NULL));
 #else
   _panel = std::make_unique<GamePanel>();
 #endif
@@ -301,7 +322,7 @@ bool LAppDelegate::Initialize() {
   // 用户状态管理初始化
   _us = std::make_unique<UserStateManager>(DynamicNotify, LiveNotify);
 #ifdef _WIN32
-  _us->Init(_followlist, hwnd);
+  _us->Init(_followlist, _mainHwnd);
 #else
   _us->Init(_followlist);
 #endif
@@ -314,23 +335,12 @@ bool LAppDelegate::Initialize() {
   });
 
   if (!std::getenv("JPET_SMOKE_TEST")) GameManager::GetInstance()->Start();
-
-  return GL_TRUE;
 }
 
 void LAppDelegate::SetGreen(bool green) {
   Green = green;
 #ifdef _WIN32
-  HWND hwnd = glfwGetWin32Window(_window);
-  if (Green) {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle &= ~WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  } else {
-    DWORD exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-    exStyle |= WS_EX_TOOLWINDOW;
-    SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-  }
+  ApplyGreenWindowStyle();
 #endif
 }
 

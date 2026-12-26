@@ -194,11 +194,23 @@ class LAppDelegate {
    */
   ~LAppDelegate();
 
+  void LoadSettings();
+  bool InitializeGlfw();
+  bool CreateGlfwWindow();
+  void InitializeNativeWindow();
+  bool InitializeRendering();
+  void RegisterWindowCallbacks();
+#ifdef _WIN32
+  void InitializeTrayIcon();
+  void ApplyGreenWindowStyle();
+#endif
+
   /**
    * @brief   Cubism SDK の初期化
    */
   void InitializeCubism();
 
+  void StartPanelServices();
   void StopPanelServices();
 
   void RenderFrame(bool noskip);
@@ -221,7 +233,7 @@ class LAppDelegate {
   LAppView *_view;                             ///< View情報
 #ifdef _WIN32
   HWND _setHwnd;
-  HWND _mainHwnd;
+  HWND _mainHwnd = nullptr;
 #endif
   bool _captured;  ///< クリックしているか
   bool _menu_captured = false;
