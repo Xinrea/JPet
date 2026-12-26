@@ -117,6 +117,64 @@ void JsonError(httplib::Response& res, int status, const std::string& error) {
   res.set_content(nlohmann::json{{"error", error}}.dump(), "application/json");
 }
 
+void SendGameProfile(httplib::Response& res) {
+  res.set_content(GameManager::GetInstance()->Snapshot()["profile"].dump(), "application/json");
+}
+
+void ApplyProfileAction(httplib::Response& res, const nlohmann::json& action) {
+  const auto error = GameManager::GetInstance()->Command(action);
+  if (!error.empty()) return JsonError(res, 409, error);
+  res.status = 200;
+  SendGameProfile(res);
+}
+
+void RegisterGameRoutes(httplib::Server& server) {
+  server.Post("/api/star", [](const httplib::Request&, httplib::Response& res) {
+    ApplyProfileAction(res, {{"type", "star"}});
+  });
+  server.Post("/api/attr/:attr", [](const httplib::Request& req, httplib::Response& res) {
+    ApplyProfileAction(res, {{"type", "attr.buy"}, {"attr", req.path_params.at("attr")}});
+  });
+  server.Delete("/api/attr/:attr", [](const httplib::Request& req, httplib::Response& res) {
+    ApplyProfileAction(res, {{"type", "attr.refund"}, {"attr", req.path_params.at("attr")}});
+  });
+  server.Get("/api/profile", [](const httplib::Request&, httplib::Response& res) {
+    SendGameProfile(res);
+  });
+  server.Get("/api/achievements", [](const httplib::Request&, httplib::Response& res) {
+    try {
+      res.set_content(GameManager::GetInstance()->Snapshot()["achievements"].dump(), "application/json");
+    } catch (const std::exception& e) {
+      LAppPal::PrintLog(LogLevel::Error, "[Achievements]Load failed: %s", e.what());
+      JsonError(res, 500, "成就加载失败，请重试");
+    }
+  });
+  server.Get("/api/parts", [](const httplib::Request&, httplib::Response& res) {
+    const nlohmann::json parts = PartStateManager::GetInstance()->GetStatus();
+    res.set_content(parts.dump(), "application/json");
+  });
+  server.Post("/api/parts", [](const httplib::Request& req, httplib::Response&) {
+    auto json = nlohmann::json::parse(req.body);
+    const auto param = json["param"].get<std::string>();
+    const auto enable = json["enable"].get<bool>();
+    LAppPal::PrintLog(LogLevel::Debug, "POST /api/parts [%s]%d", param.c_str(), enable);
+    PartStateManager::GetInstance()->Toggle(param, enable);
+  });
+  server.Post("/api/clothes/:id", [](const httplib::Request& req, httplib::Response& res) {
+    const int id = std::stoi(req.path_params.at("id"));
+    LAppPal::PrintLog(LogLevel::Debug, "POST /api/clothes/%d", id);
+    if (id < 0 || id > 2) {
+      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Invalid clothes id");
+      res.status = 400;
+      return;
+    }
+    const auto error = GameManager::GetInstance()->Command({{"type", "clothes"}, {"id", id}});
+    if (!error.empty()) return JsonError(res, 409, error);
+    res.status = 200;
+    res.set_content(R"({"success":true})", "application/json");
+  });
+}
+
 void SendTaskStatus(httplib::Response& res) {
   res.set_content(GameManager::GetInstance()->Snapshot()["tasks"].dump(), "application/json");
 }
@@ -375,58 +433,7 @@ void PanelServer::doServe() {
       res.status = 400;
     }
   });
-  auto gameAction = [](httplib::Response& res, const nlohmann::json& action) {
-    auto* game = GameManager::GetInstance();
-    auto error = game->Command(action);
-    res.status = error.empty() ? 200 : 409;
-    res.set_content(error.empty() ? game->Snapshot()["profile"].dump()
-        : nlohmann::json{{"error", error}}.dump(), "application/json");
-  };
-  server->Post("/api/star", [gameAction](const auto&, auto& res) { gameAction(res, {{"type", "star"}}); });
-  server->Post("/api/attr/:attr", [gameAction](const auto& req, auto& res) { gameAction(res, {{"type", "attr.buy"}, {"attr", req.path_params.at("attr")}}); });
-  server->Delete("/api/attr/:attr", [gameAction](const auto& req, auto& res) { gameAction(res, {{"type", "attr.refund"}, {"attr", req.path_params.at("attr")}}); });
-  server->Get("/api/profile", [](const auto&, auto& res) {
-    res.set_content(GameManager::GetInstance()->Snapshot()["profile"].dump(), "application/json");
-  });
-  server->Get("/api/achievements", [](const httplib::Request&, httplib::Response& res) {
-    try {
-      res.set_content(GameManager::GetInstance()->Snapshot()["achievements"].dump(), "application/json");
-    } catch (const std::exception& e) {
-      LAppPal::PrintLog(LogLevel::Error, "[Achievements]Load failed: %s", e.what());
-      res.status = 500;
-      res.set_content("{\"error\":\"成就加载失败，请重试\"}", "application/json");
-    }
-  });
-  server->Get("/api/parts", [](const httplib::Request& req, httplib::Response& res){
-    const map<string, bool> part_status = PartStateManager::GetInstance()->GetStatus();
-    auto json = nlohmann::json::object();
-    for (const auto& [key, status] : part_status) {
-      json[key] = status;
-    }
-    res.set_content(json.dump(), "application/json");
-  });
-  server->Post("/api/parts",
-               [](const httplib::Request &req, httplib::Response &res) {
-                 auto json = nlohmann::json::parse(req.body);
-                 LAppPal::PrintLog(LogLevel::Debug, "POST /api/parts [%s]%d",
-                                   json["param"].get<string>().c_str(),
-                                   json["enable"].get<bool>());
-                 PartStateManager::GetInstance()->Toggle(
-                     json["param"].get<string>(), json["enable"].get<bool>());
-               });
-  server->Post("/api/clothes/:id", [&](const httplib::Request &req,
-                                      httplib::Response &res) {
-    int id = std::stoi(req.path_params.at("id"));
-    LAppPal::PrintLog(LogLevel::Debug, "POST /api/clothes/%d", id);
-    if (id < 0 || id > 2) {
-      LAppPal::PrintLog(LogLevel::Warn, "[PanelServer]Invalid clothes id");
-      res.status = 400;
-      return;
-    }
-    auto error = GameManager::GetInstance()->Command({{"type", "clothes"}, {"id", id}});
-    res.status = error.empty() ? 200 : 409;
-    res.set_content(error.empty() ? "{\"success\":true}" : nlohmann::json{{"error", error}}.dump(), "application/json");
-  });
+  RegisterGameRoutes(*server);
   RegisterTaskRoutes(*server);
   server->Post("/api/config/folder", [](const httplib::Request &req, httplib::Response &res) {
     Platform::Open(LAppPal::WStringToString(LAppDefine::documentPath));
