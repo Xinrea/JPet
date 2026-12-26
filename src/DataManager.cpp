@@ -314,50 +314,39 @@ void DataManager::UpdateDisplay(float scale, bool green, bool rateLimit) {
                                                {"rateLimit", rateLimit}});
 }
 
-bool DataManager::GetDropFile() {
+bool DataManager::GetOtherFlag(const char* key) {
   std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
+  auto* other = data["other"].as_table();
+  if (!other) {
+    // The first read creates only the table; later reads fill missing keys.
     data.insert_or_assign("other", toml::table{});
     return true;
   }
-  auto other = data.at("other").as_table();
-  if (!other->contains("dropfile")) {
-    other->insert("dropfile", true);
-    return true;
-  }
-  return GetConfig("other", "dropfile", true);
+  if (const auto* value = other->get(key)) return value->value_or(true);
+  other->insert(key, true);
+  return true;
+}
+
+void DataManager::UpdateOtherFlag(const char* key, bool enable) {
+  std::lock_guard<std::recursive_mutex> lock(gameMutex);
+  if (auto* other = data["other"].as_table()) other->insert_or_assign(key, enable);
+  else data.insert_or_assign("other", toml::table{{key, enable}});
+}
+
+bool DataManager::GetDropFile() {
+  return GetOtherFlag("dropfile");
 }
 
 void DataManager::UpdateDropFile(bool enable) {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-  }
-  auto other = data.at("other").as_table();
-  other->insert_or_assign("dropfile", enable);
+  UpdateOtherFlag("dropfile", enable);
 }
 
 bool DataManager::IsTracking() {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-    return true;
-  }
-  auto other = data.at("other").as_table();
-  if (!other->contains("track")) {
-    other->insert("track", true);
-    return true;
-  }
-  return GetConfig("other", "track", true);
+  return GetOtherFlag("track");
 }
 
 void DataManager::IsTracking(bool enable) {
-  std::lock_guard<std::recursive_mutex> lock(gameMutex);
-  if (!data.contains("other")) {
-    data.insert_or_assign("other", toml::table{});
-  }
-  auto other = data.at("other").as_table();
-  other->insert_or_assign("track", enable);
+  UpdateOtherFlag("track", enable);
 }
 
 // Valid TOML can still have the wrong shape. Repair only known sections,
