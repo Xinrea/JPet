@@ -13,6 +13,7 @@
 #include <map>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 using nlohmann::json;
@@ -25,10 +26,26 @@ int main() {
     Check(DisplayScale::FromConfig(0) == 1 && DisplayScale::FromConfig(-1) == 1 &&
           DisplayScale::FromConfig(4) == 1 && DisplayScale::FromConfig(1.25f) == 1.25f,
           "invalid saved scales recover to a usable window size");
-    const auto definitions = Voice::ToolDefinitions();
-    Check(definitions.size() == 15, "focused queries and action tools registered within relay limit");
-    for (const auto& definition : definitions) Check(definition["type"] == "function" &&
-      definition["function"]["parameters"]["additionalProperties"] == false, "nested Qwen schema with closed arguments");
+    static_assert(std::is_same_v<decltype(Voice::ToolDefinitions()), const json&>);
+    const auto& definitions = Voice::ToolDefinitions();
+    const json names = {"view_desktop", "get_game_profile", "get_game_clothes", "get_task_catalog",
+      "get_current_task", "get_task_queue", "get_task_history", "get_game_achievements", "get_game_statistics",
+      "game_action", "jpet_settings", "web_search", "web_fetch", "bilibili", "open_url"};
+    Check(definitions.size() == names.size(), "focused queries and action tools registered within relay limit");
+    for (size_t i = 0; i < definitions.size(); ++i) {
+      const auto& function = definitions.at(i).at("function");
+      const auto& parameters = function.at("parameters");
+      Check(function.at("name") == names[i], "stable tool order");
+      Check(definitions[i].at("type") == "function" && function.at("description").is_string() &&
+        parameters.at("type") == "object" && parameters.at("properties").is_object() &&
+        parameters.at("required").is_array() && parameters.at("additionalProperties") == false,
+        "nested Qwen schema with closed arguments");
+    }
+    auto filtered = Voice::ToolDefinitions();
+    filtered.erase(filtered.begin());
+    const auto& full = Voice::ToolDefinitions();
+    Check(&full == &definitions && full.size() == names.size() && full.front().at("function").at("name") == "view_desktop" &&
+      filtered.size() + 1 == full.size(), "removing view_desktop from a copy leaves the shared schema intact");
     const std::map<std::string, WatchTarget> watchTargets = {
       {"123", {"123", "room-id", "中文名称", "private room title"}},
       {"456", {"456", "", "中文名称", ""}},

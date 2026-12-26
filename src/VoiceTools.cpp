@@ -181,8 +181,8 @@ json ExecuteSettings(const json& args, const ToolDependencies& dependencies, con
 
 } // namespace
 
-json ToolDefinitions() {
-  return json::array({
+const json& ToolDefinitions() {
+  static const json definitions = json::array({
     Definition("view_desktop", "截取当前桌面，截图会作为图片附在工具结果之后，由你直接查看。仅在用户要求查看屏幕时调用；display=0为主屏，其余为附加屏。不执行鼠标键盘操作。",
       {{"display", Integer(0, 7)}}),
     Definition("get_game_profile", "查询属性、经验、属性升级/退还价格、星星、Buff和轴芯等级。属性或升星操作前先查此工具。", json::object()),
@@ -226,6 +226,7 @@ json ToolDefinitions() {
     Definition("open_url", "通过系统默认浏览器打开HTTP/HTTPS网页。用户要求打开网站、链接或某个搜索结果时调用；使用用户提供或搜索得到的完整地址，不臆造链接。成功表示浏览器接受打开请求，网页加载状态未检测。",
       {{"url", {{"type", "string"}, {"format", "uri"}, {"maxLength", 4096}, {"description", "完整的 http:// 或 https:// 网页地址"}}}}, {"url"})
   });
+  return definitions;
 }
 
 std::string ToolLabel(const std::string& name) {

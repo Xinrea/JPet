@@ -68,8 +68,8 @@ VoiceChat::VoiceChat() : platform_(Voice::MakePlatform()),
 void VoiceChat::PlayReply(const std::string& pcm) { platform_->Play(pcm, ReplyVolume()); }
 
 void VoiceChat::SubmitTools(const std::vector<Voice::ToolCall>& calls) {
+  const auto& definitions = Voice::ToolDefinitions();
   for (const auto& call : calls) {
-    const auto definitions = Voice::ToolDefinitions();
     const bool known = std::any_of(definitions.begin(), definitions.end(), [&](const auto& definition) {
       return definition.at("function").at("name") == call.name;
     });
