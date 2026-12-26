@@ -4,7 +4,6 @@
 #include "GameManager.hpp"
 #include "DataManager.hpp"
 #include "DisplayScale.hpp"
-#include "GameTask.hpp"
 #include "LAppDefine.hpp"
 #include "LAppPal.hpp"
 #include "PartStateManager.h"

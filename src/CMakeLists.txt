@@ -18,6 +18,7 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/LAppView.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TouchManager.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/AudioFiles.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/AudioManager.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/AudioSettings.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceChat.cpp
@@ -61,7 +62,6 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceDesktop.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoicePlatform.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/VoiceEventQueue.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/WinToastEventHandler.h
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/UserStateWatcher.h
@@ -90,8 +90,6 @@ target_sources(${APP_NAME}
   ${CMAKE_CURRENT_SOURCE_DIR}/GameData.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TaskScheduler.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/TaskScheduler.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/GameTask.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/GameTask.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/BuffManager.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/BuffManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ProgressSprite.cpp
@@ -105,6 +103,6 @@ if(APPLE)
     mainMac.mm PlatformMac.mm MacDesktop.mm MacWebViews.mm AudioManagerMac.mm VoicePlatformMac.mm VoiceDesktopMac.mm)
 else()
   target_sources(${APP_NAME} PRIVATE
-    main.cpp PlatformWin.cpp AudioManager.cpp WinToastEventHandler.cpp
+    main.cpp PlatformWin.cpp AudioManager.cpp WinToastEventHandler.cpp WinToastEventHandler.h
     GamePanel.cpp CookieWindow.cpp JPet.rc VoicePlatformWin.cpp VoiceEcho.cpp VoiceEcho.hpp VoiceDesktopWin.cpp)
 endif()

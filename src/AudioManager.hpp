@@ -7,7 +7,7 @@
 #else
 #include "fmod.hpp"
 #endif
-#include "AudioSettings.hpp"
+#include "AudioFiles.hpp"
 #pragma once
 using std::map;
 using std::vector;
@@ -37,8 +37,6 @@ class AudioManager {
   FMOD::System *_system;
   FMOD::Channel *_channel;
   map<wstring, FMOD::Sound *> sounds;
-  vector<wstring> start_audios_;
-  vector<wstring> idle_audios_;
-  vector<wstring> click_audios_;
+  AudioFiles files_;
 #endif
 };

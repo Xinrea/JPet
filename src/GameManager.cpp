@@ -2,13 +2,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 
 #include "Achievements.hpp"
 #include "BuffManager.hpp"
 #include "DataManager.hpp"
-#include "GameTask.hpp"
 #include "LAppPal.hpp"
 #include "PanelServer.hpp"
+#include "Platform.hpp"
 
 namespace {
 using nlohmann::json;
@@ -143,9 +144,8 @@ void GameManager::Publish(const Changes& changes) {
     panel->Notify(json{{"type", "ACHIEVEMENT_UNLOCKED"}, {"achievements", changes.unlocked}}.dump());
   if (changes.settled.is_object()) {
     panel->Notify("TASK_COMPLETE");
-    GameTask notification;
-    notification.Notify(changes.settled.value("success", false) ? L"任务成功，奖励已发放" : L"任务失败，已自动结算",
-        LAppPal::StringToWString(changes.settled.value("title", std::string{})), new WinToastEventHandler("TASK_COMPLETE"));
+    Platform::Notify(changes.settled.value("success", false) ? L"任务成功，奖励已发放" : L"任务失败，已自动结算",
+        LAppPal::StringToWString(changes.settled.value("title", std::string{})), "TASK_COMPLETE");
   }
   panel->Notify("UPDATE");
 }

@@ -9,7 +9,6 @@
 #include "LAppDelegate.hpp"
 #include "AudioManager.hpp"
 #include "MenuSprite.hpp"
-#include "WinToastEventHandler.h"
 #include "Platform.hpp"
 #ifdef __APPLE__
 #include "MacDesktop.hpp"
@@ -57,8 +56,6 @@
 #include "resource.h"
 
 #ifdef _WIN32
-#include <wintoastlib.h>
-
 #define WM_IAWENTRAY WM_USER + 5
 #endif
 
@@ -108,7 +105,7 @@ void LAppDelegate::ReleaseInstance() {
 bool LAppDelegate::Initialize() {
   LAppPal::PrintLog(LogLevel::Debug, "[LAppDelegate]START");
 #ifdef _WIN32
-  WinToastLib::WinToast::instance()->setShortcutPolicy(WinToastLib::WinToast::SHORTCUT_POLICY_IGNORE);
+  Platform::IgnoreNotificationShortcut();
 #endif
   DataManager *dataManager = DataManager::GetInstance();
   // 设置初始化
@@ -309,11 +306,10 @@ bool LAppDelegate::Initialize() {
   _us->Init(_followlist);
 #endif
 
-  UpdateManager::GetInstance()->Start([this](const Updates::Release& release) {
+  UpdateManager::GetInstance()->Start([](const Updates::Release& release) {
     if (DataManager::GetInstance()->GetConfig<bool>("notify", "update", true)) {
-      _us->Notify(L"检测到 JPet " + LAppPal::StringToWString(release.version),
-                  L"打开设置面板的说明页面，可下载并重启更新。",
-                  new WinToastEventHandler("SOFTWARE_UPDATE"));
+      Platform::Notify(L"检测到 JPet " + LAppPal::StringToWString(release.version),
+                       L"打开设置面板的说明页面，可下载并重启更新。", "SOFTWARE_UPDATE");
     }
   });
 
@@ -947,8 +943,7 @@ void LAppDelegate::OnDropCallBack(GLFWwindow *window, int path_count,
     wchar_t content_buffer[128];
     swprintf_s(content_buffer, L"将 %llu 个文件/文件夹移动到了回收站",
                paths.size());
-    _us->Notify(L"文件回收", wstring(content_buffer),
-                new WinToastEventHandler(""));
+    Platform::Notify(L"文件回收", wstring(content_buffer));
   };
   std::thread(delete_work, wpaths).detach();
 #endif
